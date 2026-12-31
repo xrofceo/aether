@@ -48,7 +48,7 @@ export function NodeSelectorPill() {
   };
 
   return (
-    <div className="group mx-5 mb-5 flex h-[42px] shrink-0 items-center justify-between rounded-[10px] border border-[var(--border-rim)] bg-[var(--surface-glass)] px-3.5 backdrop-blur-md transition-colors duration-200 hover:border-[var(--border-rim-bright)] hover:bg-[var(--surface-glass-hover)]">
+    <div className="group mx-5 mb-5 flex h-[42px] shrink-0 items-center justify-between rounded-[10px] border border-[var(--border-rim)] bg-[var(--surface-glass)] px-3.5 transition-colors duration-200 hover:border-[var(--border-rim-bright)] hover:bg-[var(--surface-glass-hover)]">
       <button
         type="button"
         onClick={handleClick}

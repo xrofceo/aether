@@ -1,4 +1,4 @@
-import { useCallback, useState, type PointerEvent } from 'react';
+import { useCallback, useRef, type PointerEvent } from 'react';
 import { RibbonCanvas } from '../shaders';
 import { useAether } from '../state/AetherContext';
 import { ConnectOrb } from './ConnectOrb';
@@ -6,22 +6,19 @@ import { NodeSelectorPill } from './NodeSelectorPill';
 
 export function CompactPane() {
   const { status, normalizedTrafficIntensity, pulseTrigger } = useAether();
-  const [pointer, setPointer] = useState({ x: 0.5, y: 0.5 });
+  // Keep pointer coords in a ref so moving the cursor causes ZERO React re-renders!
+  const pointerRef = useRef({ x: 0.5, y: 0.5 });
 
   const handlePointerMove = useCallback((e: PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    setPointer((prev) =>
-      Math.abs(prev.x - x) < 0.002 && Math.abs(prev.y - y) < 0.002
-        ? prev
-        : { x, y },
-    );
+    pointerRef.current.x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    pointerRef.current.y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
   }, []);
 
   const handlePointerLeave = useCallback(() => {
-    setPointer({ x: 0.5, y: 0.5 });
+    pointerRef.current.x = 0.5;
+    pointerRef.current.y = 0.5;
   }, []);
 
   const connectionState = status?.connectionState ?? 'disconnected';
@@ -37,8 +34,7 @@ export function CompactPane() {
         state={connectionState}
         trafficIntensity={normalizedTrafficIntensity}
         pulseTrigger={pulseTrigger}
-        pointerX={pointer.x}
-        pointerY={pointer.y}
+        pointerRef={pointerRef}
         className="pointer-events-none absolute inset-0 z-0 h-full w-full"
       />
 

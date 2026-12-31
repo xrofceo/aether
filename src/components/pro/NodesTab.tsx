@@ -1,4 +1,4 @@
-import { useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { memo, useMemo, type KeyboardEvent, type MouseEvent } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import { QrCode, Star } from 'lucide-react';
 import { getLatencyDotColor, useAether } from '../../state/AetherContext';
@@ -29,7 +29,7 @@ interface NodeRowProps {
   reducedMotion: boolean;
 }
 
-function NodeRow({
+const NodeRow = memo(function NodeRow({
   profile,
   index,
   isSelected,
@@ -44,15 +44,19 @@ function NodeRow({
   onNavigate,
   reducedMotion,
 }: NodeRowProps) {
-  const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
   const dotColor = getLatencyDotColor(profile.latencyMs);
 
+  // Direct DOM CSS variable update — ZERO React re-renders on mouse move!
   const handleMouseMove = (event: MouseEvent<HTMLDivElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    setHoverPos({
-      x: event.clientX - rect.left,
-      y: event.clientY - rect.top,
-    });
+    const el = event.currentTarget;
+    const rect = el.getBoundingClientRect();
+    el.style.setProperty('--mx', `${event.clientX - rect.left}px`);
+    el.style.setProperty('--my', `${event.clientY - rect.top}px`);
+    el.style.setProperty('--m-op', '1');
+  };
+
+  const handleMouseLeave = (event: MouseEvent<HTMLDivElement>) => {
+    event.currentTarget.style.setProperty('--m-op', '0');
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -77,7 +81,7 @@ function NodeRow({
       onClick={() => onSelect(profile.id)}
       onKeyDown={handleKeyDown}
       onMouseMove={handleMouseMove}
-      onMouseLeave={() => setHoverPos(null)}
+      onMouseLeave={handleMouseLeave}
       data-node-index={index}
       className={`group grid grid-cols-[minmax(180px,1.35fr)_minmax(110px,1fr)_72px] ${
         compact ? 'h-[38px]' : 'h-[48px]'
@@ -85,15 +89,14 @@ function NodeRow({
         isSelected ? 'bg-[var(--surface-glass-hover)]' : 'bg-transparent'
       }`}
     >
-      {/* Cursor spotlight hover sheen */}
+      {/* Cursor spotlight hover sheen driven purely by CSS variables */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 transition-opacity duration-200"
         style={{
-          opacity: hoverPos ? 1 : 0,
-          background: hoverPos
-            ? `radial-gradient(160px circle at ${hoverPos.x}px ${hoverPos.y}px, rgba(255,255,255,0.045), transparent 70%)`
-            : 'none',
+          opacity: 'var(--m-op, 0)' as unknown as number,
+          background:
+            'radial-gradient(160px circle at var(--mx, 50%) var(--my, 50%), rgba(255,255,255,0.045), transparent 70%)',
         }}
       />
 
@@ -194,7 +197,7 @@ function NodeRow({
       </div>
     </motion.div>
   );
-}
+});
 
 interface NodesTabProps {
   onOpenImport?: () => void;

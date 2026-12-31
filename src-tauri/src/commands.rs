@@ -1021,9 +1021,9 @@ pub fn spawn_streams(app: AppHandle, sidecar: SidecarManager, tracker: &RuntimeT
                 }
 
                 let delay = if is_connected {
-                    Duration::from_millis(500)
+                    Duration::from_millis(1000)
                 } else {
-                    Duration::from_millis(2000)
+                    Duration::from_millis(3000)
                 };
 
                 tokio::select! {

@@ -11,6 +11,7 @@ export interface RibbonCanvasProps {
   pulseTrigger?: number;
   pointerX?: number;
   pointerY?: number;
+  pointerRef?: React.RefObject<{ x: number; y: number }>;
   className?: string;
 }
 
@@ -20,6 +21,7 @@ function RibbonShaderSurface({
   pulseTrigger = 0,
   pointerX = 0.5,
   pointerY = 0.5,
+  pointerRef,
   className = '',
 }: RibbonCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -42,6 +44,7 @@ function RibbonShaderSurface({
     pulseTrigger,
     pointerX,
     pointerY,
+    pointerRef,
     heroMode: Math.max(0, heroShaderMode),
     tintColor,
     tintStrength: settings.ribbonTintStrength,

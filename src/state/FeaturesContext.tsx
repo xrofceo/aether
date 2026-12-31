@@ -206,19 +206,28 @@ export function FeaturesProvider({ children }: { children: ReactNode }) {
     void getAutostart().then(setAutostartEnabled);
   }, [nativeMode]);
 
+  const lastTrayStateRef = useRef<string>('');
+  const lastTrayTooltipRef = useRef<string>('');
+  const lastTrayUpdateAtRef = useRef<number>(0);
+
   // Collect 60s rolling traffic history for TrafficChartPopover
+  // Skip redundant zero-to-zero updates while idle so React never re-renders needlessly!
   useEffect(() => {
     if (!liveStats) return;
-    const now = Date.now();
     const downBps = liveStats.traffic.downloadSpeedBps;
     const upBps = liveStats.traffic.uploadSpeedBps;
     setTrafficSamples((prev) => {
-      const next = [...prev, { ts: now, downBps, upBps }];
+      const last = prev[prev.length - 1];
+      if (last && last.downBps === 0 && last.upBps === 0 && downBps === 0 && upBps === 0) {
+        return prev;
+      }
+      const next = [...prev, { ts: Date.now(), downBps, upBps }];
       return next.length > 60 ? next.slice(next.length - 60) : next;
     });
   }, [liveStats]);
 
-  // Optional crystalline sound effects + dynamic tray icon/tooltip
+  // Optional crystalline sound effects + throttled dynamic tray icon/tooltip
+  // Never spam Shell_NotifyIconW every 500ms — only push on state change or every 4s!
   useEffect(() => {
     const connState = status?.connectionState ?? 'disconnected';
     const prev = prevConnStateRef.current;
@@ -256,7 +265,18 @@ export function FeaturesProvider({ children }: { children: ReactNode }) {
           ? `Aether · ${nodeText}${pingText}${speedText}`
           : `Aether · ${connState}`;
 
-      void updateTrayState(trayState, tooltip);
+      const stateChanged = trayState !== lastTrayStateRef.current;
+      const now = Date.now();
+      const tooltipStale =
+        tooltip !== lastTrayTooltipRef.current &&
+        now - lastTrayUpdateAtRef.current >= 4000;
+
+      if (stateChanged || tooltipStale) {
+        lastTrayStateRef.current = trayState;
+        lastTrayTooltipRef.current = tooltip;
+        lastTrayUpdateAtRef.current = now;
+        void updateTrayState(trayState, tooltip);
+      }
     }
   }, [activeProfile, liveStats, nativeMode, pausedUntil, sidecarStatus?.state, status?.connectionState]);
 

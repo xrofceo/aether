@@ -23,6 +23,8 @@ export interface RibbonUniformTargets {
   pulse: number;
   /** Incrementing integer that triggers a clean 1.15s expanding shockwave (uPulse: 0 -> 1). */
   pulseTrigger?: number;
+  /** Optional mutable pointer ref read directly in RAF with zero React re-renders. */
+  pointerRef?: React.RefObject<{ x: number; y: number }>;
   /** Active visual mode: 0=glass, 1=chrome, 2=prism, 3=knot, 4=rings, 5=horizon, 6=lens, 7=mobius, 8=aurora. */
   heroMode?: number;
   /** Normalized RGB tint color. */
@@ -60,8 +62,11 @@ declare global {
 }
 
 const DEFAULT_TARGETS: Required<
-  Omit<RibbonUniformTargets, 'state'>
-> & { state?: RibbonConnectionState } = {
+  Omit<RibbonUniformTargets, 'state' | 'pointerRef'>
+> & {
+  state?: RibbonConnectionState;
+  pointerRef?: React.RefObject<{ x: number; y: number }>;
+} = {
   state: undefined,
   pointerX: 0.5,
   pointerY: 0.5,
@@ -79,8 +84,8 @@ const DEFAULT_TARGETS: Required<
   transparent: false,
 };
 
-const U_SEGS = 220;
-const V_SEGS = 36;
+const U_SEGS = 112;
+const V_SEGS = 22;
 const PART_COUNT = 3;
 const PULSE_DURATION_SEC = 1.15;
 
@@ -134,6 +139,7 @@ interface RibbonMesh {
   vbo: WebGLBuffer;
   ibo: WebGLBuffer;
   indexCount: number;
+  singleIndexCount: number;
 }
 
 function buildClosedLenticularMesh(gl: WebGL2RenderingContext): RibbonMesh {
@@ -211,7 +217,7 @@ function buildClosedLenticularMesh(gl: WebGL2RenderingContext): RibbonMesh {
 
   gl.bindVertexArray(null);
 
-  return { vao, vbo, ibo, indexCount: totalIndices };
+  return { vao, vbo, ibo, indexCount: totalIndices, singleIndexCount: indicesPerPart };
 }
 
 function damp(current: number, target: number, lambda: number, dt: number): number {
@@ -310,6 +316,11 @@ export function useRibbonShader(
     active: false,
     progress: 0,
   });
+
+  const pointerRefObj = useRef<React.RefObject<{ x: number; y: number }> | undefined>(
+    targets.pointerRef,
+  );
+  pointerRefObj.current = targets.pointerRef;
 
   useEffect(() => {
     const nextTrigger = targets.pulseTrigger ?? 0;
@@ -486,7 +497,7 @@ export function useRibbonShader(
     setIsFallback(false);
 
     const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       const width = Math.max(1, Math.floor(canvas.clientWidth * dpr));
       const height = Math.max(1, Math.floor(canvas.clientHeight * dpr));
       if (canvas.width !== width || canvas.height !== height) {
@@ -529,6 +540,7 @@ export function useRibbonShader(
 
     let elapsed = 0;
     let lastTimestamp = performance.now();
+    let lastRenderTimestamp = 0;
     let rafId: number | null = null;
     let disposed = false;
     let contextLost = false;
@@ -544,19 +556,35 @@ export function useRibbonShader(
         return;
       }
 
+      const t = targetRef.current;
+      // Adaptive frame pacing:
+      // - active focused connected: 60 FPS cap (prevents wasteful 144-240Hz GPU spin)
+      // - disconnected calm drift: 30 FPS
+      // - unfocused window in background: 20 FPS
+      const targetIntervalMs = !document.hasFocus()
+        ? 50
+        : t.state === 'connected' || t.state === 'connecting' || pulseStateRef.current.active
+          ? 16
+          : 33;
+
+      if (lastRenderTimestamp > 0 && now - lastRenderTimestamp < targetIntervalMs) {
+        rafId = window.requestAnimationFrame(render);
+        return;
+      }
+      lastRenderTimestamp = now;
+
       const rawDt = Math.max(0.0005, (now - lastTimestamp) / 1000);
       const dt = Math.min(0.05, rawDt);
       lastTimestamp = now;
 
       fpsAccumTime += rawDt;
       fpsFrames += 1;
-      if (fpsAccumTime >= 0.4) {
+      if (fpsAccumTime >= 0.6) {
         measuredFps = Math.round(fpsFrames / fpsAccumTime);
         fpsAccumTime = 0;
         fpsFrames = 0;
       }
 
-      const t = targetRef.current;
       const desired = resolveStateTargets(t);
 
       let pulseValue = 0;
@@ -579,8 +607,11 @@ export function useRibbonShader(
         pulseValue = Math.max(0, Math.min(1, t.pulse));
       }
 
-      const ptrTargetX = Math.max(-1, Math.min(1, t.pointerX * 2 - 1));
-      const ptrTargetY = Math.max(-1, Math.min(1, t.pointerY * 2 - 1));
+      const livePtr = pointerRefObj.current?.current;
+      const ptrX = livePtr ? livePtr.x : t.pointerX;
+      const ptrY = livePtr ? livePtr.y : t.pointerY;
+      const ptrTargetX = Math.max(-1, Math.min(1, ptrX * 2 - 1));
+      const ptrTargetY = Math.max(-1, Math.min(1, ptrY * 2 - 1));
       const energyLambda = desired.energyValue > current.energy ? 1.8 : 1.2;
       const targetSpeed =
         (desired.flowSpeed + pulseSpeedBoost) *
@@ -617,6 +648,8 @@ export function useRibbonShader(
       const mode = Math.max(0, Math.round(t.heroMode));
       const isChrome = mode === 1;
       const isMobius = mode === 7;
+      const isMultiPart = mode === 4 || mode === 8; // only Orbital Rings & Traffic Aurora need 3 parts
+      const drawCount = isMultiPart ? mesh.indexCount : mesh.singleIndexCount;
       const isLightPass = current.isLight > 0.5;
 
       if (t.transparent) {
@@ -661,14 +694,14 @@ export function useRibbonShader(
         gl.enable(gl.CULL_FACE);
         gl.cullFace(gl.BACK);
         if (uniforms.uPass) gl.uniform1f(uniforms.uPass, 1.0);
-        gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_INT, 0);
+        gl.drawElements(gl.TRIANGLES, drawCount, gl.UNSIGNED_INT, 0);
       } else if (isMobius) {
         // Non-orientable Mobius strip: disable face culling & shade double-sided gracefully
         gl.disable(gl.DEPTH_TEST);
         gl.depthMask(false);
         gl.disable(gl.CULL_FACE);
         if (uniforms.uPass) gl.uniform1f(uniforms.uPass, 1.0);
-        gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_INT, 0);
+        gl.drawElements(gl.TRIANGLES, drawCount, gl.UNSIGNED_INT, 0);
       } else {
         // Transparent blown crystal glass: 2-pass back inner wall -> front outer wall
         gl.disable(gl.DEPTH_TEST);
@@ -678,29 +711,33 @@ export function useRibbonShader(
         // Pass 1: Back inner wall (subtle refracted silhouette)
         gl.cullFace(gl.FRONT);
         if (uniforms.uPass) gl.uniform1f(uniforms.uPass, 0.0);
-        gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_INT, 0);
+        gl.drawElements(gl.TRIANGLES, drawCount, gl.UNSIGNED_INT, 0);
 
         // Pass 2: Front outer wall (sharp Fresnel + studio softbox strips)
         gl.cullFace(gl.BACK);
         if (uniforms.uPass) gl.uniform1f(uniforms.uPass, 1.0);
-        gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_INT, 0);
+        gl.drawElements(gl.TRIANGLES, drawCount, gl.UNSIGNED_INT, 0);
       }
 
       gl.bindVertexArray(null);
 
       frameCount += 1;
-      const snapshot: AetherShaderStats = {
-        backend: 'webgl2',
-        fps: measuredFps,
-        uState: Number(current.state.toFixed(3)),
-        uEnergy: Number(current.energy.toFixed(3)),
-        uPulse: Number(current.pulse.toFixed(3)),
-        uTrafficIntensity: Number(current.traffic.toFixed(3)),
-        uHeroMode: mode,
-        paused: false,
-        frameCount,
-      };
-      writeStats(snapshot, frameCount === 1 || frameCount % 15 === 0 ? canvas : null);
+      if (frameCount === 1 || frameCount % 30 === 0) {
+        writeStats(
+          {
+            backend: 'webgl2',
+            fps: measuredFps,
+            uState: Number(current.state.toFixed(3)),
+            uEnergy: Number(current.energy.toFixed(3)),
+            uPulse: Number(current.pulse.toFixed(3)),
+            uTrafficIntensity: Number(current.traffic.toFixed(3)),
+            uHeroMode: mode,
+            paused: false,
+            frameCount,
+          },
+          null,
+        );
+      }
 
       rafId = window.requestAnimationFrame(render);
     };

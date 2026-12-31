@@ -247,11 +247,9 @@ export function ConnectOrb() {
           />
         )}
 
-        {/* Layer 4: Inner Disc */}
+        {/* Layer 4: Inner Disc (zero backdrop-blur over live WebGL2 -> silky 60fps in WebView2) */}
         <span
-          className={`relative flex h-[108px] w-[108px] flex-col items-center justify-center rounded-full ${
-            orbStyle === 'frosted' ? 'backdrop-blur-[18px]' : ''
-          } transition-all duration-300 border ${
+          className={`relative flex h-[108px] w-[108px] flex-col items-center justify-center rounded-full transition-colors duration-300 border ${
             orbStyle === 'minimal'
               ? isConnected || isConnecting
                 ? 'border-[var(--border-rim-bright)]'
