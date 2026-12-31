@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Frontend build
+dist/
+dist-ssr/
+*.local
+
+# Rust / Tauri build
+src-tauri/target/
+src-tauri/gen/
+
+# Headless Throne sidecar binaries (downloaded/bundled separately)
+src-tauri/binaries/*.exe
+src-tauri/binaries/*.dll
+src-tauri/binaries/rule-sets/
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editor / OS / Local rules
+.agent/
+docs/THRONE_RECON.md
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+*.swp

@@ -1,0 +1,20 @@
+[package]
+name = "throne-client"
+version = "0.1.0"
+description = "Headless Throne ChaCha20-Poly1305 encrypted local RPC client crate"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1", features = ["net", "io-util", "time", "sync", "rt", "macros"] }
+chacha20poly1305 = "0.10"
+hmac = "0.12"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+hex = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

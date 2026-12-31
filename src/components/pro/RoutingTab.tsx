@@ -1,0 +1,687 @@
+import { useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { useAether } from '../../state/AetherContext';
+import { AETHER_EASE_VELVET, TAB_HAIRLINE_TRANSITION } from '../../motion/presets';
+import { HairlineToggle } from './SettingsTab';
+
+type RoutingSubView = 'editor' | 'rules' | 'connections';
+type SimpleBucket = 'direct' | 'proxy' | 'block';
+
+const RU_BYPASS_LINES = [
+  'suffix:ru',
+  'suffix:рф',
+  'suffix:xn--p1ai',
+  'suffix:su',
+  'ruleset:geosite-ru',
+  'ruleset:geosite-category-ru',
+  'ruleset:geoip-ru',
+  'ruleset:geosite-ru-available-only-inside',
+];
+
+const RU_BLOCKED_PROXY_LINES = ['ruleset:geosite-ru-blocked'];
+
+const LAN_DIRECT_LINES = [
+  'ip:127.0.0.0/8',
+  'ip:10.0.0.0/8',
+  'ip:172.16.0.0/12',
+  'ip:192.168.0.0/16',
+  'suffix:local',
+  'suffix:lan',
+];
+
+const ADS_BLOCK_LINES = ['ruleset:geosite-category-ads-all'];
+
+function mergeLines(existing: string, additions: string[]): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of [...existing.split(/\r?\n/), ...additions]) {
+    const line = raw.trim();
+    if (!line) continue;
+    const key = line.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(line);
+  }
+  return out.length > 0 ? `${out.join('\n')}\n` : '';
+}
+
+function hasAllLines(existing: string, targets: string[]): boolean {
+  const set = new Set(
+    existing
+      .split(/\r?\n/)
+      .map((l) => l.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  return targets.every((t) => set.has(t.toLowerCase()));
+}
+
+function formatBytesCompact(bytes: number): string {
+  if (bytes <= 0) return '0 B';
+  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
+  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
+  if (bytes >= 1_000) return `${(bytes / 1_000).toFixed(0)} KB`;
+  return `${bytes} B`;
+}
+
+const BUCKET_META: Record<
+  SimpleBucket,
+  { label: string; placeholder: string; hint: string }
+> = {
+  direct: {
+    label: 'Direct (Bypass)',
+    placeholder: 'suffix:ru\nsuffix:рф\nruleset:geoip-ru\ndomain:yandex.ru',
+    hint: 'One entry per line. Goes directly without VPN: suffix:, domain:, keyword:, regex:, ruleset:, or CIDR.',
+  },
+  proxy: {
+    label: 'Proxy (VPN)',
+    placeholder: 'suffix:youtube.com\nsuffix:chatgpt.com\nruleset:geosite-ru-blocked',
+    hint: 'Forces matching domains, IPs, or rule-sets through the active VPN server.',
+  },
+  block: {
+    label: 'Block',
+    placeholder: 'ruleset:geosite-category-ads-all\nsuffix:ads.example.com',
+    hint: 'Rejects matching ads, trackers, or hosts cleanly.',
+  },
+};
+
+export function RoutingTab() {
+  const {
+    routes,
+    connections,
+    status,
+    setActiveRouteProfile,
+    createRouteProfile,
+    updateRouteSimple,
+    deleteRouteProfile,
+    toggleRouteRule,
+    updateRuleSets,
+    updateGeoAssets,
+    closeConnection,
+  } = useAether();
+  const prefersReducedMotion = Boolean(useReducedMotion());
+
+  const [subView, setSubView] = useState<RoutingSubView>('editor');
+  const [bucket, setBucket] = useState<SimpleBucket>('direct');
+  const [draftDirect, setDraftDirect] = useState('');
+  const [draftProxy, setDraftProxy] = useState('');
+  const [draftBlock, setDraftBlock] = useState('');
+  const [draftDefaultOut, setDraftDefaultOut] = useState<number>(-1);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveOk, setSaveOk] = useState<string | null>(null);
+
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [creatingBusy, setCreatingBusy] = useState(false);
+
+  const [updatingRuleSets, setUpdatingRuleSets] = useState(false);
+  const [updatingGeo, setUpdatingGeo] = useState(false);
+
+  const activeRoute = useMemo(
+    () => routes.find((r) => r.isActive) ?? routes[0] ?? null,
+    [routes],
+  );
+
+  // Sync draft editor when active route profile changes
+  useEffect(() => {
+    if (!activeRoute) return;
+    setDraftDirect(activeRoute.simple?.direct ?? '');
+    setDraftProxy(activeRoute.simple?.proxy ?? '');
+    setDraftBlock(activeRoute.simple?.block ?? '');
+    setDraftDefaultOut(activeRoute.defaultOutbound ?? -1);
+    setDirty(false);
+    setSaveError(null);
+  }, [activeRoute?.id, activeRoute?.simple?.direct, activeRoute?.simple?.proxy, activeRoute?.simple?.block, activeRoute?.defaultOutbound]);
+
+  const currentText =
+    bucket === 'direct' ? draftDirect : bucket === 'proxy' ? draftProxy : draftBlock;
+
+  const setCurrentText = (next: string) => {
+    if (bucket === 'direct') setDraftDirect(next);
+    else if (bucket === 'proxy') setDraftProxy(next);
+    else setDraftBlock(next);
+    setDirty(true);
+    setSaveError(null);
+    setSaveOk(null);
+  };
+
+  const ruPresetActive =
+    hasAllLines(draftDirect, ['suffix:ru', 'suffix:рф', 'ruleset:geoip-ru']) &&
+    hasAllLines(draftProxy, RU_BLOCKED_PROXY_LINES);
+  const lanPresetActive = hasAllLines(draftDirect, ['ip:192.168.0.0/16', 'ip:10.0.0.0/8']);
+  const adsPresetActive = hasAllLines(draftBlock, ADS_BLOCK_LINES);
+
+  const persistSimple = async (
+    nextDirect: string,
+    nextProxy: string,
+    nextBlock: string,
+    nextDefaultOut: number,
+    okLabel: string,
+  ) => {
+    if (!activeRoute || saving) return;
+    setSaving(true);
+    setSaveError(null);
+    setSaveOk(null);
+    try {
+      await updateRouteSimple(
+        activeRoute.id,
+        {
+          direct: nextDirect,
+          proxy: nextProxy,
+          block: nextBlock,
+          warpBypass: activeRoute.simple?.warpBypass ?? '',
+        },
+        nextDefaultOut,
+      );
+      setDirty(false);
+      setSaveOk(okLabel);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Invalid routing rules.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleApplyRuPreset = () => {
+    const nextDirect = mergeLines(draftDirect, RU_BYPASS_LINES);
+    const nextProxy = mergeLines(draftProxy, RU_BLOCKED_PROXY_LINES);
+    setDraftDirect(nextDirect);
+    setDraftProxy(nextProxy);
+    setBucket('direct');
+    setDirty(true);
+    void persistSimple(
+      nextDirect,
+      nextProxy,
+      draftBlock,
+      -1,
+      'RU без VPN applied (+ blocked .ru via VPN).',
+    );
+  };
+
+  const handleApplyLanPreset = () => {
+    const nextDirect = mergeLines(draftDirect, LAN_DIRECT_LINES);
+    setDraftDirect(nextDirect);
+    setBucket('direct');
+    setDirty(true);
+    void persistSimple(nextDirect, draftProxy, draftBlock, draftDefaultOut, 'LAN bypass applied.');
+  };
+
+  const handleApplyAdsPreset = () => {
+    const nextBlock = mergeLines(draftBlock, ADS_BLOCK_LINES);
+    setDraftBlock(nextBlock);
+    setBucket('block');
+    setDirty(true);
+    void persistSimple(draftDirect, draftProxy, nextBlock, draftDefaultOut, 'Ads block applied.');
+  };
+
+  const handleCreateProfile = async () => {
+    const trimmed = newName.trim();
+    if (!trimmed || creatingBusy) return;
+    setCreatingBusy(true);
+    try {
+      const created = await createRouteProfile(trimmed, -1);
+      if (created) {
+        setNewName('');
+        setCreating(false);
+        setSubView('editor');
+      }
+    } finally {
+      setCreatingBusy(false);
+    }
+  };
+
+  const handleUpdateRuleSets = async () => {
+    if (updatingRuleSets) return;
+    setUpdatingRuleSets(true);
+    setSaveError(null);
+    try {
+      await updateRuleSets();
+      setSaveOk('Rule-sets updated.');
+    } finally {
+      setUpdatingRuleSets(false);
+    }
+  };
+
+  const handleUpdateGeo = async () => {
+    if (updatingGeo) return;
+    setUpdatingGeo(true);
+    setSaveError(null);
+    try {
+      await updateGeoAssets();
+      setSaveOk('Geo-assets updated.');
+    } finally {
+      setUpdatingGeo(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col flex-1 min-h-full">
+      {/* Sub-navigation underline strip */}
+      <div className="flex items-center gap-6 pb-3 mb-3 border-b border-white/[0.04] shrink-0">
+        {(
+          [
+            { id: 'editor', label: 'Simple Rules' },
+            { id: 'rules', label: 'All Rules' },
+            { id: 'connections', label: `Connections (${connections.length})` },
+          ] as const
+        ).map((item) => {
+          const isActive = subView === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setSubView(item.id)}
+              className={`relative pb-1 text-[12px] font-[450] tabular-nums transition-colors ${
+                isActive
+                  ? 'text-[#F4F4F6]'
+                  : 'text-[#6E6E78] hover:text-[#C4C4CE]'
+              }`}
+            >
+              {item.label}
+              {isActive && (
+                <motion.span
+                  layoutId="routingSubTab"
+                  transition={
+                    prefersReducedMotion
+                      ? { duration: 0.01 }
+                      : TAB_HAIRLINE_TRANSITION
+                  }
+                  className="absolute bottom-[-13px] left-0 right-0 h-[1px] bg-[#D0D0D8]"
+                />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Active Route Profile Selector + New / Delete */}
+      {subView !== 'connections' && (
+        <div className="flex items-center gap-2.5 pb-3 mb-3 border-b border-white/[0.04] flex-wrap shrink-0">
+          {routes.map((profile, idx) => (
+            <div key={profile.id} className="group flex items-center gap-1.5">
+              {idx > 0 && (
+                <span aria-hidden="true" className="text-[11px] text-[#4E4E58] mr-1">
+                  ·
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => void setActiveRouteProfile(profile.id)}
+                className={`text-[12px] pb-0.5 border-b transition-colors ${
+                  profile.isActive
+                    ? 'text-[#F4F4F6] border-white/[0.34]'
+                    : 'text-[#6E6E78] border-transparent hover:text-[#C4C4CE]'
+                }`}
+              >
+                {profile.name}
+              </button>
+              {routes.length > 1 && (
+                <button
+                  type="button"
+                  aria-label={`Delete route profile ${profile.name}`}
+                  onClick={() => void deleteRouteProfile(profile.id)}
+                  className="opacity-0 group-hover:opacity-65 hover:!opacity-100 text-[#6E6E78] hover:text-[#C06C6C] text-[12px] leading-none transition-opacity"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          ))}
+
+          <span className="ml-auto flex items-center">
+            {!creating ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setCreating(true);
+                  setNewName('');
+                }}
+                className="text-[11.5px] text-[#6E6E78] hover:text-[#F4F4F6] transition-colors"
+              >
+                + New Profile
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-2">
+                <input
+                  autoFocus
+                  type="text"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleCreateProfile();
+                    } else if (e.key === 'Escape') {
+                      setCreating(false);
+                    }
+                  }}
+                  placeholder="Profile name"
+                  className="w-[130px] bg-transparent border-b border-white/[0.18] focus:border-white/[0.4] text-[12px] text-[#F4F4F6] placeholder-[#4E4E58] pb-0.5 focus:outline-none focus-visible:shadow-none"
+                />
+                <button
+                  type="button"
+                  disabled={!newName.trim() || creatingBusy}
+                  onClick={() => void handleCreateProfile()}
+                  className="text-[11.5px] text-[#D4D4DC] hover:text-[#F4F4F6] disabled:text-[#4E4E58] transition-colors"
+                >
+                  Add
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCreating(false)}
+                  className="text-[11.5px] text-[#6E6E78] hover:text-[#C4C4CE] transition-colors"
+                >
+                  Cancel
+                </button>
+              </span>
+            )}
+          </span>
+        </div>
+      )}
+
+      {subView === 'editor' && (
+        <div className="flex flex-col flex-1 min-h-0">
+          {/* One-click Presets Row */}
+          <div className="flex items-center gap-2 flex-wrap mb-4 shrink-0">
+            <span className="text-[10px] font-medium uppercase tracking-[0.09em] text-[#5E5E68] mr-1">
+              Presets
+            </span>
+            <button
+              type="button"
+              disabled={!activeRoute || saving}
+              onClick={handleApplyRuPreset}
+              className={`h-[26px] px-2.5 rounded-[7px] border text-[11.5px] transition-colors disabled:opacity-45 ${
+                ruPresetActive
+                  ? 'border-white/[0.22] bg-white/[0.06] text-[#F4F4F6]'
+                  : 'border-white/[0.08] bg-white/[0.02] text-[#A4A4B0] hover:border-white/[0.18] hover:text-[#F4F4F6]'
+              }`}
+            >
+              {ruPresetActive ? 'RU без VPN ✓' : '+ RU без VPN'}
+            </button>
+            <button
+              type="button"
+              disabled={!activeRoute || saving}
+              onClick={handleApplyLanPreset}
+              className={`h-[26px] px-2.5 rounded-[7px] border text-[11.5px] transition-colors disabled:opacity-45 ${
+                lanPresetActive
+                  ? 'border-white/[0.22] bg-white/[0.06] text-[#F4F4F6]'
+                  : 'border-white/[0.08] bg-white/[0.02] text-[#A4A4B0] hover:border-white/[0.18] hover:text-[#F4F4F6]'
+              }`}
+            >
+              {lanPresetActive ? 'LAN Direct ✓' : '+ LAN Direct'}
+            </button>
+            <button
+              type="button"
+              disabled={!activeRoute || saving}
+              onClick={handleApplyAdsPreset}
+              className={`h-[26px] px-2.5 rounded-[7px] border text-[11.5px] transition-colors disabled:opacity-45 ${
+                adsPresetActive
+                  ? 'border-white/[0.22] bg-white/[0.06] text-[#F4F4F6]'
+                  : 'border-white/[0.08] bg-white/[0.02] text-[#A4A4B0] hover:border-white/[0.18] hover:text-[#F4F4F6]'
+              }`}
+            >
+              {adsPresetActive ? 'Ads Block ✓' : '+ Ads Block'}
+            </button>
+
+            {/* Default outbound switcher */}
+            <span className="ml-auto flex items-center gap-2 text-[11px] text-[#6E6E78]">
+              <span>Default:</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftDefaultOut(-1);
+                  setDirty(true);
+                }}
+                className={`transition-colors ${
+                  draftDefaultOut === -1
+                    ? 'text-[#F4F4F6]'
+                    : 'text-[#6E6E78] hover:text-[#B8B8C4]'
+                }`}
+              >
+                Proxy
+              </button>
+              <span aria-hidden="true" className="text-[#4E4E58]">/</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftDefaultOut(-2);
+                  setDirty(true);
+                }}
+                className={`transition-colors ${
+                  draftDefaultOut === -2
+                    ? 'text-[#F4F4F6]'
+                    : 'text-[#6E6E78] hover:text-[#B8B8C4]'
+                }`}
+              >
+                Direct
+              </button>
+            </span>
+          </div>
+
+          {/* Simple Bucket Switcher */}
+          <div className="flex items-center gap-5 mb-2 shrink-0">
+            {(['direct', 'proxy', 'block'] as const).map((id) => {
+              const isActive = bucket === id;
+              const lineCount = (
+                id === 'direct' ? draftDirect : id === 'proxy' ? draftProxy : draftBlock
+              )
+                .split(/\r?\n/)
+                .filter((l) => l.trim().length > 0).length;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setBucket(id)}
+                  className={`pb-1 text-[11.5px] tabular-nums border-b transition-colors ${
+                    isActive
+                      ? 'text-[#F4F4F6] border-white/[0.34]'
+                      : 'text-[#6E6E78] border-transparent hover:text-[#B8B8C4]'
+                  }`}
+                >
+                  {BUCKET_META[id].label}
+                  {lineCount > 0 && (
+                    <span className="ml-1.5 text-[10.5px] text-[#5E5E68]">
+                      {lineCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <p className="text-[11px] text-[#5E5E68] mb-2 leading-[1.35] shrink-0">
+            {BUCKET_META[bucket].hint}
+            {bucket === 'direct' && ruPresetActive
+              ? ' Note: .ru sites hosted abroad and blocked by ISP (e.g. myip.ru) need domain:<host> in Proxy.'
+              : ''}
+          </p>
+
+          <textarea
+            value={currentText}
+            onChange={(e) => setCurrentText(e.target.value)}
+            placeholder={BUCKET_META[bucket].placeholder}
+            aria-label={`${BUCKET_META[bucket].label} routing rules`}
+            spellCheck={false}
+            className="flex-1 min-h-[160px] w-full resize-none rounded-[8px] border border-white/[0.08] bg-[rgba(255,255,255,0.02)] px-3.5 py-2.5 font-mono text-[11.5px] leading-[1.6] text-[#DCDCE2] placeholder-[#4A4A54] selectable focus:border-white/[0.22] focus:outline-none focus-visible:shadow-none aether-scroll"
+          />
+
+          <div className="mt-3 flex items-center justify-between gap-4 shrink-0">
+            <div className="flex items-center gap-5">
+              <button
+                type="button"
+                disabled={updatingRuleSets}
+                onClick={() => void handleUpdateRuleSets()}
+                className="text-[11.5px] text-[#7E7E8A] hover:text-[#F4F4F6] disabled:text-[#5E5E68] transition-colors"
+              >
+                {updatingRuleSets ? 'Updating...' : 'Update Rule-Sets'}
+              </button>
+              <button
+                type="button"
+                disabled={updatingGeo}
+                onClick={() => void handleUpdateGeo()}
+                className="text-[11.5px] text-[#7E7E8A] hover:text-[#F4F4F6] disabled:text-[#5E5E68] transition-colors"
+              >
+                {updatingGeo ? 'Updating...' : 'Update Geo-Assets'}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <AnimatePresence mode="wait">
+                {saveError ? (
+                  <motion.span
+                    key="err"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.16, ease: AETHER_EASE_VELVET }}
+                    className="text-[11px] text-[#C06C6C] max-w-[240px] truncate"
+                    title={saveError}
+                  >
+                    {saveError}
+                  </motion.span>
+                ) : saveOk ? (
+                  <motion.span
+                    key="ok"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.16, ease: AETHER_EASE_VELVET }}
+                    className="text-[11px] text-[#6E6E78]"
+                  >
+                    {saveOk}
+                  </motion.span>
+                ) : null}
+              </AnimatePresence>
+
+              <button
+                type="button"
+                disabled={!activeRoute || saving || !dirty}
+                onClick={() =>
+                  void persistSimple(
+                    draftDirect,
+                    draftProxy,
+                    draftBlock,
+                    draftDefaultOut,
+                    'Saved & applied.',
+                  )
+                }
+                className={`h-[28px] px-3.5 rounded-[7px] border text-[12px] transition-colors ${
+                  dirty
+                    ? 'border-white/[0.24] bg-white/[0.08] text-[#F4F4F6] hover:bg-white/[0.12]'
+                    : 'border-white/[0.06] bg-transparent text-[#5E5E68]'
+                } disabled:cursor-not-allowed`}
+              >
+                {saving ? 'Saving...' : 'Save Rules'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {subView === 'rules' && (
+        <div className="flex flex-col flex-1">
+          {activeRoute && activeRoute.rules.length > 0 ? (
+            <div className="flex flex-col">
+              {activeRoute.rules.map((rule) => {
+                const actionColor =
+                  rule.action === 'block'
+                    ? 'text-[#C06C6C]/85'
+                    : rule.action === 'proxy'
+                      ? 'text-[#9A9AA4]'
+                      : 'text-[#7A7A84]';
+
+                return (
+                  <div
+                    key={rule.id}
+                    className="h-[44px] flex items-center gap-4 border-b border-white/[0.04]"
+                  >
+                    <span className="w-[64px] shrink-0 text-[10px] font-medium tracking-[0.09em] text-[#666670] uppercase">
+                      {rule.matchType}
+                    </span>
+                    <span
+                      className={`flex-1 min-w-0 truncate text-[13px] transition-colors ${
+                        rule.enabled ? 'text-[#DCDCE2]' : 'text-[#5E5E68]'
+                      }`}
+                      title={rule.pattern || rule.name}
+                    >
+                      {rule.pattern || rule.name}
+                    </span>
+                    <span
+                      className={`w-[48px] shrink-0 text-right text-[10.5px] uppercase tracking-[0.06em] ${
+                        rule.enabled ? actionColor : 'text-[#4E4E58]'
+                      }`}
+                    >
+                      {rule.action}
+                    </span>
+                    <HairlineToggle
+                      size="sm"
+                      checked={rule.enabled}
+                      label={`Toggle rule ${rule.name}`}
+                      onChange={() =>
+                        void toggleRouteRule(activeRoute.id, rule.id)
+                      }
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="py-12 text-center">
+              <p className="text-[12.5px] text-[#6E6E78]">
+                No rules in this profile yet.
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {subView === 'connections' && (
+        <div className="flex flex-col flex-1">
+          {connections.length === 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center py-14 text-center">
+              <p className="text-[13px] text-[#8A8A94]">
+                No active connections.
+              </p>
+              <p className="text-[11.5px] text-[#5E5E68] mt-1.5">
+                {status?.connectionState === 'connected'
+                  ? 'New outbound streams will appear here automatically.'
+                  : 'Connect to inspect live traffic streams.'}
+              </p>
+            </div>
+          ) : (
+            <div className="flex flex-col">
+              {connections.map((conn) => (
+                <div
+                  key={conn.id}
+                  className="group h-[48px] flex items-center gap-4 border-b border-white/[0.04]"
+                >
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[13px] text-[#DCDCE2] truncate leading-[1.25]">
+                      {conn.destination}
+                    </div>
+                    <div className="text-[10.5px] text-[#666670] truncate leading-[1.3] mt-0.5">
+                      {conn.processName ?? 'system'} · {conn.network.toUpperCase()} · {conn.outbound}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0 tabular-nums text-[11.5px] text-[#8E8E98]">
+                    <span>↓ {formatBytesCompact(conn.downloadBytes)}</span>
+                    <span>↑ {formatBytesCompact(conn.uploadBytes)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Close connection to ${conn.destination}`}
+                    onClick={() => void closeConnection(conn.id)}
+                    className="w-5 text-center opacity-0 group-hover:opacity-70 hover:!opacity-100 focus-visible:opacity-100 text-[#8E8E98] hover:text-[#C06C6C] transition-opacity text-[14px] leading-none"
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

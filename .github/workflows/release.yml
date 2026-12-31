@@ -1,0 +1,63 @@
+name: Release Windows Installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Download Headless Throne Windows binaries
+        shell: pwsh
+        run: |
+          $url = "https://github.com/throneproj/Throne/releases/download/1.5.0/Throne-1.5.0-windows64.zip"
+          $zip = "$env:TEMP\Throne.zip"
+          $extract = "$env:TEMP\ThroneExtract"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $extract -Force
+          $binDir = "src-tauri\binaries"
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          $root = (Get-ChildItem -Path $extract -Filter "Throne.exe" -Recurse | Select-Object -First 1).DirectoryName
+          Copy-Item "$root\Throne.exe", "$root\ThroneCore.exe", "$root\wintun.dll", "$root\libcronet.dll" -Destination $binDir -Force
+          if (Test-Path "$root\rule-sets") {
+            Copy-Item "$root\rule-sets" -Destination $binDir -Recurse -Force
+          }
+
+      - name: Build Tauri NSIS installer
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: 'Aether ${{ github.ref_name }}'
+          releaseBody: 'Automated Windows x64 NSIS release build of Aether.'
+          releaseDraft: false
+          prerelease: false
+          args: --bundles nsis
