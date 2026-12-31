@@ -5,6 +5,9 @@ import {
   useAether,
   type ProTab,
 } from '../../state/AetherContext';
+import { useFeatures } from '../../state/FeaturesContext';
+import { useI18n } from '../../i18n';
+import { TrafficChartPopover } from '../TrafficChartPopover';
 import {
   AETHER_SPRING,
   PRO_PANEL_VARIANTS,
@@ -18,13 +21,13 @@ import { LogsTab } from './LogsTab';
 import { AppearanceTab } from './AppearanceTab';
 import { SettingsTab } from './SettingsTab';
 
-const TABS: { id: ProTab; label: string }[] = [
-  { id: 'nodes', label: 'Nodes' },
-  { id: 'routing', label: 'Routing' },
-  { id: 'subscriptions', label: 'Subscriptions' },
-  { id: 'logs', label: 'Logs' },
-  { id: 'appearance', label: 'Appearance' },
-  { id: 'settings', label: 'Settings' },
+const TAB_IDS: ProTab[] = [
+  'nodes',
+  'routing',
+  'subscriptions',
+  'logs',
+  'appearance',
+  'settings',
 ];
 
 const SUPPORTED_SCHEMES = [
@@ -51,8 +54,20 @@ export function ProWorkspace() {
     actionNotice,
     updateInfo,
   } = useAether();
+  const { trafficSamples, pauseLabel, resumeFromPause } = useFeatures();
+  const { t } = useI18n();
   const prefersReducedMotion = useReducedMotion();
   const [syncingAll, setSyncingAll] = useState(false);
+  const [chartOpen, setChartOpen] = useState(false);
+
+  const tabLabels: Record<ProTab, string> = {
+    nodes: t.tabs.nodes,
+    routing: t.tabs.routing,
+    subscriptions: t.tabs.subscriptions,
+    logs: t.tabs.logs,
+    appearance: t.tabs.appearance,
+    settings: t.tabs.settings,
+  };
 
   const [importOpen, setImportOpen] = useState(false);
   const [uriValue, setUriValue] = useState('');
@@ -155,24 +170,24 @@ export function ProWorkspace() {
           aria-label="Pro workspace sections"
           className="flex items-center gap-5 h-full min-w-0"
         >
-          {TABS.map((tab) => {
-            const isActive = activeTab === tab.id;
+          {TAB_IDS.map((tabId) => {
+            const isActive = activeTab === tabId;
             return (
               <button
-                key={tab.id}
+                key={tabId}
                 type="button"
                 role="tab"
-                id={`tab-${tab.id}`}
+                id={`tab-${tabId}`}
                 aria-selected={isActive}
-                aria-controls={`tabpanel-${tab.id}`}
-                onClick={() => setActiveTab(tab.id)}
+                aria-controls={`tabpanel-${tabId}`}
+                onClick={() => setActiveTab(tabId)}
                 className={`relative h-full flex items-center shrink-0 text-[12.5px] font-[450] tracking-[-0.005em] transition-colors focus-visible:shadow-none focus-visible:text-[var(--text-primary)] ${
                   isActive
                     ? 'text-[var(--text-primary)]'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
                 }`}
               >
-                {tab.label}
+                {tabLabels[tabId]}
                 {isActive && (
                   <motion.div
                     layoutId="activeTabIndicator"
@@ -277,13 +292,30 @@ export function ProWorkspace() {
           </AnimatePresence>
         </div>
 
-        <div className="flex items-center gap-5 ml-auto shrink-0">
-          <span className="text-[var(--text-secondary)]">
-            ↓ {formatSpeedMBs(liveStats?.traffic.downloadSpeedBps ?? 0)}
-          </span>
-          <span className="text-[var(--text-secondary)]">
-            ↑ {formatSpeedMBs(liveStats?.traffic.uploadSpeedBps ?? 0)}
-          </span>
+        <div className="flex items-center gap-5 ml-auto shrink-0 relative">
+          {pauseLabel && (
+            <button
+              type="button"
+              onClick={() => void resumeFromPause()}
+              className="text-[11px] text-[#C49B5F] hover:opacity-100 opacity-90 transition-opacity"
+            >
+              {t.status.paused} {pauseLabel}
+            </button>
+          )}
+          <TrafficChartPopover
+            open={chartOpen}
+            onClose={() => setChartOpen(false)}
+            samples={trafficSamples}
+          />
+          <button
+            type="button"
+            onClick={() => setChartOpen((prev) => !prev)}
+            title="Session traffic graph"
+            className="flex items-center gap-4 text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+          >
+            <span>↓ {formatSpeedMBs(liveStats?.traffic.downloadSpeedBps ?? 0)}</span>
+            <span>↑ {formatSpeedMBs(liveStats?.traffic.uploadSpeedBps ?? 0)}</span>
+          </button>
           <button
             type="button"
             onClick={() => setActiveTab('settings')}

@@ -13,6 +13,8 @@ use throne_client::{
 };
 use tokio::sync::watch;
 
+pub const MINI_WIDTH: f64 = 280.0;
+pub const MINI_HEIGHT: f64 = 44.0;
 pub const COMPACT_WIDTH: f64 = 380.0;
 pub const PRO_WIDTH: f64 = 980.0;
 pub const WINDOW_HEIGHT: f64 = 580.0;
@@ -27,6 +29,7 @@ pub const EVENT_URL_TEST: &str = "aether://url-test";
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WindowMode {
+    Mini,
     Compact,
     Pro,
 }
@@ -1047,13 +1050,17 @@ pub fn set_window_mode(app: AppHandle, mode: WindowMode) -> Result<(), String> {
         .ok_or_else(|| "main window not found".to_string())?;
 
     let prev_pos = window.outer_position().ok();
-    let width = match mode {
-        WindowMode::Compact => COMPACT_WIDTH,
-        WindowMode::Pro => PRO_WIDTH,
+    let (width, height, is_mini) = match mode {
+        WindowMode::Mini => (MINI_WIDTH, MINI_HEIGHT, true),
+        WindowMode::Compact => (COMPACT_WIDTH, WINDOW_HEIGHT, false),
+        WindowMode::Pro => (PRO_WIDTH, WINDOW_HEIGHT, false),
     };
 
+    let _ = window.set_always_on_top(is_mini);
+    let _ = window.set_skip_taskbar(is_mini);
+
     window
-        .set_size(Size::Logical(LogicalSize::new(width, WINDOW_HEIGHT)))
+        .set_size(Size::Logical(LogicalSize::new(width, height)))
         .map_err(|err| err.to_string())?;
 
     if let Some(pos) = prev_pos {

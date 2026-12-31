@@ -1,7 +1,10 @@
-import { useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
+import { QrCode, Star } from 'lucide-react';
 import { getLatencyDotColor, useAether } from '../../state/AetherContext';
+import { useFeatures } from '../../state/FeaturesContext';
 import { useTheme } from '../../state/ThemeContext';
+import { useI18n } from '../../i18n';
 import { isTauriEnv } from '../../lib/windowBridge';
 import type { Profile } from '../../api/throneAdapter';
 import {
@@ -15,9 +18,12 @@ interface NodeRowProps {
   index: number;
   isSelected: boolean;
   isActiveConnected: boolean;
+  isFavorite: boolean;
   testingLatency: boolean;
   compact: boolean;
   onSelect: (profileId: number) => void;
+  onToggleFavorite: (profileId: number) => void;
+  onShowQr?: (profile: Profile) => void;
   onDelete?: (profileId: number) => void;
   onNavigate: (direction: -1 | 1) => void;
   reducedMotion: boolean;
@@ -28,9 +34,12 @@ function NodeRow({
   index,
   isSelected,
   isActiveConnected,
+  isFavorite,
   testingLatency,
   compact,
   onSelect,
+  onToggleFavorite,
+  onShowQr,
   onDelete,
   onNavigate,
   reducedMotion,
@@ -109,11 +118,41 @@ function NodeRow({
         </span>
       </div>
 
-      {/* Column 2: uppercase micro protocol + subtle hover remove for custom imports */}
-      <div className="flex items-center gap-2.5 min-w-0 relative z-10">
+      {/* Column 2: uppercase micro protocol + favorite / QR / remove hover actions */}
+      <div className="flex items-center gap-1.5 min-w-0 relative z-10">
         <span className="text-[10px] font-medium tracking-[0.09em] text-[#666670] uppercase leading-none truncate">
           {profile.protocol}
         </span>
+        <button
+          type="button"
+          aria-label={isFavorite ? `Unfavorite ${profile.name}` : `Favorite ${profile.name}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleFavorite(profile.id);
+          }}
+          className={`${
+            isFavorite ? 'opacity-90 text-[var(--accent-color)]' : 'opacity-0 group-hover:opacity-55 hover:!opacity-100 text-[#8E8E98]'
+          } focus-visible:opacity-100 transition-opacity p-0.5`}
+        >
+          <Star
+            className="h-3 w-3"
+            strokeWidth={1.6}
+            fill={isFavorite ? 'currentColor' : 'none'}
+          />
+        </button>
+        {onShowQr && (
+          <button
+            type="button"
+            aria-label={`Show QR for ${profile.name}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onShowQr(profile);
+            }}
+            className="opacity-0 group-hover:opacity-55 hover:!opacity-100 focus-visible:opacity-100 text-[#8E8E98] hover:text-[var(--text-primary)] transition-opacity p-0.5"
+          >
+            <QrCode className="h-3 w-3" strokeWidth={1.5} />
+          </button>
+        )}
         {onDelete && (
           <button
             type="button"
@@ -175,13 +214,22 @@ export function NodesTab({ onOpenImport }: NodesTabProps) {
     setActiveTab,
   } = useAether();
   const { settings: themeSettings } = useTheme();
+  const { isFavorite, toggleFavorite, openQrShow, openQrScan } = useFeatures();
+  const { t } = useI18n();
   const prefersReducedMotion = Boolean(useReducedMotion());
   const nativeMode = isTauriEnv();
   const isCompactDensity = themeSettings.rowDensity === 'compact';
 
+  // Pin favorites to top while preserving every single profile (never hiding/removing entries)
+  const orderedProfiles = useMemo(() => {
+    const favs = profiles.filter((p) => isFavorite(p.id));
+    const rest = profiles.filter((p) => !isFavorite(p.id));
+    return [...favs, ...rest];
+  }, [isFavorite, profiles]);
+
   const handleNavigate = (currentIndex: number, direction: -1 | 1) => {
     const nextIndex = currentIndex + direction;
-    if (nextIndex < 0 || nextIndex >= profiles.length) return;
+    if (nextIndex < 0 || nextIndex >= orderedProfiles.length) return;
     const nextEl = document.querySelector<HTMLElement>(
       `[data-node-index="${nextIndex}"]`,
     );
@@ -242,7 +290,7 @@ export function NodesTab({ onOpenImport }: NodesTabProps) {
                     : 'opacity-85 hover:opacity-100'
                 }`}
               >
-                {selectingOptimal ? 'Finding...' : 'Auto Best'}
+                {selectingOptimal ? '...' : t.nodes.autoBest}
               </button>
               <button
                 type="button"
@@ -254,7 +302,7 @@ export function NodesTab({ onOpenImport }: NodesTabProps) {
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                {testingLatency && !selectingOptimal ? 'Testing...' : 'Test Latency'}
+                {testingLatency && !selectingOptimal ? '...' : t.nodes.testLatency}
               </button>
             </div>
           </div>
@@ -267,7 +315,7 @@ export function NodesTab({ onOpenImport }: NodesTabProps) {
             animate="visible"
             className="flex flex-col"
           >
-            {profiles.map((profile, index) => {
+            {orderedProfiles.map((profile, index) => {
               const isSelected = activeProfile?.id === profile.id;
               const isActiveConnected =
                 isSelected && status?.connectionState === 'connected';
@@ -282,9 +330,17 @@ export function NodesTab({ onOpenImport }: NodesTabProps) {
                   index={index}
                   isSelected={isSelected}
                   isActiveConnected={isActiveConnected}
+                  isFavorite={isFavorite(profile.id)}
                   testingLatency={testingLatency}
                   compact={isCompactDensity}
                   onSelect={(id) => void selectProfile(id)}
+                  onToggleFavorite={toggleFavorite}
+                  onShowQr={(p) =>
+                    openQrShow(
+                      p.name,
+                      p.shareLink ?? `${p.protocol.toLowerCase()}://${p.address}:${p.port}#${encodeURIComponent(p.name)}`,
+                    )
+                  }
                   onDelete={canDelete ? (id) => void deleteProfile(id) : undefined}
                   onNavigate={(dir) => handleNavigate(index, dir)}
                   reducedMotion={prefersReducedMotion}
@@ -294,13 +350,20 @@ export function NodesTab({ onOpenImport }: NodesTabProps) {
           </motion.div>
 
           {onOpenImport && (
-            <div className="mt-3 pt-2">
+            <div className="mt-3 pt-2 flex items-center gap-5">
               <button
                 type="button"
                 onClick={onOpenImport}
                 className="text-[11.5px] text-[#5E5E68] hover:text-[#D0D0D8] transition-colors tracking-[0.01em]"
               >
-                + Import URI
+                + {t.nodes.importUri}
+              </button>
+              <button
+                type="button"
+                onClick={openQrScan}
+                className="text-[11.5px] text-[#5E5E68] hover:text-[#D0D0D8] transition-colors tracking-[0.01em]"
+              >
+                + QR
               </button>
             </div>
           )}

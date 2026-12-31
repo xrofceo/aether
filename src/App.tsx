@@ -6,12 +6,28 @@ import {
   CompactPane,
   Titlebar,
 } from './components';
+import { MiniPill } from './components/MiniPill';
+import { QrModal } from './components/QrModal';
 import { ProWorkspace } from './components/pro';
+import { LocaleProvider } from './i18n';
 import { AetherProvider, useAether } from './state/AetherContext';
+import { FeaturesProvider, useFeatures } from './state/FeaturesContext';
 import { ThemeProvider } from './state/ThemeContext';
 
 function AetherShell() {
-  const { windowMode, toggleWindowMode, commandPaletteOpen, setCommandPaletteOpen } = useAether();
+  const {
+    windowMode,
+    setWindowMode,
+    toggleWindowMode,
+    commandPaletteOpen,
+    setCommandPaletteOpen,
+    status,
+    liveStats,
+    activeProfile,
+    toggleConnection,
+    importProfile,
+  } = useAether();
+  const { pauseLabel, qrModal, closeQr } = useFeatures();
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -36,6 +52,30 @@ function AetherShell() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [commandPaletteOpen, setCommandPaletteOpen, toggleWindowMode]);
 
+  if (windowMode === 'mini') {
+    const nodeName = activeProfile
+      ? activeProfile.countryCode && activeProfile.countryCode !== '—'
+        ? `${activeProfile.countryCode} · ${activeProfile.city}`
+        : activeProfile.name
+      : 'No server';
+
+    return (
+      <BrowserPreviewFrame>
+        <MiniPill
+          connected={status?.connectionState === 'connected'}
+          connecting={status?.connectionState === 'connecting'}
+          nodeName={nodeName}
+          latencyMs={activeProfile?.latencyMs ?? null}
+          downloadBps={liveStats?.traffic.downloadSpeedBps ?? 0}
+          pausedLabel={pauseLabel}
+          onToggleConnection={() => void toggleConnection()}
+          onExpandCompact={() => setWindowMode('compact')}
+          onExpandPro={() => setWindowMode('pro')}
+        />
+      </BrowserPreviewFrame>
+    );
+  }
+
   return (
     <BrowserPreviewFrame>
       <div className="relative flex h-full w-full overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
@@ -49,6 +89,17 @@ function AetherShell() {
         </div>
 
         <CommandPalette />
+        <QrModal
+          open={qrModal.open}
+          initialMode={qrModal.initialMode}
+          title={qrModal.title}
+          shareLink={qrModal.shareLink}
+          onClose={closeQr}
+          onImportUri={async (uri) => {
+            await importProfile(uri);
+            closeQr();
+          }}
+        />
       </div>
     </BrowserPreviewFrame>
   );
@@ -57,11 +108,15 @@ function AetherShell() {
 export function App() {
   return (
     <MotionConfig reducedMotion="user">
-      <ThemeProvider>
-        <AetherProvider>
-          <AetherShell />
-        </AetherProvider>
-      </ThemeProvider>
+      <LocaleProvider>
+        <ThemeProvider>
+          <AetherProvider>
+            <FeaturesProvider>
+              <AetherShell />
+            </FeaturesProvider>
+          </AetherProvider>
+        </ThemeProvider>
+      </LocaleProvider>
     </MotionConfig>
   );
 }

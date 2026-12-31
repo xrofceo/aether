@@ -19,15 +19,20 @@ export function BrowserPreviewFrame({ children }: BrowserPreviewFrameProps) {
     );
   }
 
+  const frameWidth = windowMode === 'pro' ? 980 : windowMode === 'mini' ? 280 : 380;
+  const frameHeight = windowMode === 'mini' ? 44 : 580;
+
   return (
     <div
       className="relative flex min-h-full w-full flex-col items-center justify-center overflow-hidden bg-[var(--bg-studio)] p-3"
     >
       <motion.div
         initial={false}
-        animate={{ width: windowMode === 'pro' ? 980 : 380 }}
-        transition={{ duration: 0.42, ease: AETHER_EASE_VELVET }}
-        className="relative flex h-[580px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[14px] border border-[var(--border-rim)] bg-[var(--bg-canvas)]"
+        animate={{ width: frameWidth, height: frameHeight }}
+        transition={{ duration: 0.36, ease: AETHER_EASE_VELVET }}
+        className={`relative flex max-w-[calc(100vw-24px)] flex-col overflow-hidden ${
+          windowMode === 'mini' ? 'rounded-[12px]' : 'rounded-[14px]'
+        } border border-[var(--border-rim)] bg-[var(--bg-canvas)]`}
         style={{
           boxShadow:
             '0 30px 90px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--border-hairline)',

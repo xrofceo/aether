@@ -296,3 +296,41 @@ a,
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Windows 11 native frosted glass / Mica / Acrylic backdrop support */
+[data-backdrop="mica"],
+[data-backdrop="acrylic"] {
+  background-color: transparent !important;
+}
+
+[data-backdrop="mica"] body,
+[data-backdrop="mica"] #root,
+[data-backdrop="acrylic"] body,
+[data-backdrop="acrylic"] #root {
+  background-color: transparent;
+}
+
+[data-backdrop="mica"] body {
+  backdrop-filter: saturate(130%) blur(24px);
+  -webkit-backdrop-filter: saturate(130%) blur(24px);
+}
+
+[data-backdrop="acrylic"] body {
+  backdrop-filter: saturate(145%) blur(32px);
+  -webkit-backdrop-filter: saturate(145%) blur(32px);
+}
+
+[data-backdrop="mica"] [data-window-shell],
+[data-backdrop="acrylic"] [data-window-shell] {
+  background-color: var(--bg-canvas);
+}
+
+[data-backdrop="mica"] .backdrop-surface,
+[data-backdrop="acrylic"] .backdrop-surface {
+  background-color: rgba(8, 9, 13, 0.56);
+}
+
+[data-theme="light"][data-backdrop="mica"] .backdrop-surface,
+[data-theme="light"][data-backdrop="acrylic"] .backdrop-surface {
+  background-color: rgba(243, 244, 247, 0.58);
+}

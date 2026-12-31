@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "aether"
-version = "0.1.0"
+version = "0.2.0"
 description = "Aether — ultra-minimalist native Windows desktop VPN client over Headless Throne"
 edition = "2021"
 
@@ -38,6 +38,8 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_Registry",
   "Win32_Networking_WinInet",
   "Win32_Security",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_Graphics_Dwm",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }

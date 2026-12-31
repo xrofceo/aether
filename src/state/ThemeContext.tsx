@@ -7,13 +7,17 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 
 export type ThemePresetId =
   | 'obsidian'
   | 'midnight'
   | 'graphite'
   | 'espresso'
-  | 'frost';
+  | 'frost'
+  | 'frosted';
+
+export type BackdropModeId = 'none' | 'mica' | 'acrylic';
 
 export type HeroVisualId =
   | 'glass-ribbon'
@@ -22,6 +26,9 @@ export type HeroVisualId =
   | 'trefoil-knot'
   | 'orbital-rings'
   | 'aurora-horizon'
+  | 'liquid-lens'
+  | 'mobius-glass'
+  | 'traffic-aurora'
   | 'none';
 
 export type FontPresetId =
@@ -74,6 +81,13 @@ export interface ThemeSettings {
   fontId: FontPresetId;
   orbStyle: OrbStyleId;
   rowDensity: RowDensityId;
+  backdrop: BackdropModeId;
+  soundEnabled: boolean;
+}
+
+export interface SavedThemePreset {
+  name: string;
+  settings: ThemeSettings;
 }
 
 export const THEME_PRESETS: ThemePreset[] = [
@@ -107,6 +121,14 @@ export const THEME_PRESETS: ThemePreset[] = [
     bgCanvas: '#0C0908',
     bgElevated: '#15110F',
     bgStudio: '#110D0B',
+    isLight: false,
+  },
+  {
+    id: 'frosted',
+    label: 'Frosted Glass',
+    bgCanvas: '#08090D',
+    bgElevated: '#10121A',
+    bgStudio: '#0D0F16',
     isLight: false,
   },
   {
@@ -161,6 +183,27 @@ export const HERO_VISUALS: HeroVisualOption[] = [
     group: 'alt',
     description: 'Minimal curved glass wave',
     shaderMode: 5,
+  },
+  {
+    id: 'liquid-lens',
+    label: 'Liquid Lens',
+    group: 'alt',
+    description: 'Biconvex optical dispersion lens',
+    shaderMode: 6,
+  },
+  {
+    id: 'mobius-glass',
+    label: 'Mobius Glass',
+    group: 'alt',
+    description: 'Seamless half-twist glass loop',
+    shaderMode: 7,
+  },
+  {
+    id: 'traffic-aurora',
+    label: 'Traffic Aurora',
+    group: 'alt',
+    description: 'Concentric reactive glass arcs',
+    shaderMode: 8,
   },
   {
     id: 'none',
@@ -233,9 +276,13 @@ export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
   fontId: 'inter',
   orbStyle: 'frosted',
   rowDensity: 'airy',
+  backdrop: 'none',
+  soundEnabled: false,
 };
 
 const STORAGE_KEY = 'aether.customization.v1';
+const SAVED_PRESETS_KEY = 'aether.savedThemes.v1';
+const THEME_CODE_PREFIX = 'AETHER1:';
 
 export function normalizeHex(input: string | null | undefined, fallback: string): string {
   if (!input) return fallback;
@@ -258,6 +305,14 @@ export function hexToRgb01(hex: string): [number, number, number] {
   return [r, g, b];
 }
 
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = normalizeHex(hex, '#08090D').slice(1);
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
 function getRelativeLuminance(hex: string): number {
   const [r, g, b] = hexToRgb01(hex).map((c) =>
     c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4),
@@ -277,85 +332,162 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+function sanitizeThemeSettings(parsed: Partial<ThemeSettings> | null | undefined): ThemeSettings {
+  if (!parsed || typeof parsed !== 'object') return DEFAULT_THEME_SETTINGS;
+
+  const validTheme = THEME_PRESETS.some((p) => p.id === parsed.themeId)
+    ? (parsed.themeId as ThemePresetId)
+    : DEFAULT_THEME_SETTINGS.themeId;
+  const validVisual = HERO_VISUALS.some((v) => v.id === parsed.heroVisual)
+    ? (parsed.heroVisual as HeroVisualId)
+    : DEFAULT_THEME_SETTINGS.heroVisual;
+  const validFont = FONT_PRESETS.some((f) => f.id === parsed.fontId)
+    ? (parsed.fontId as FontPresetId)
+    : DEFAULT_THEME_SETTINGS.fontId;
+  const validOrb: OrbStyleId =
+    parsed.orbStyle === 'frosted' ||
+    parsed.orbStyle === 'minimal' ||
+    parsed.orbStyle === 'matte'
+      ? parsed.orbStyle
+      : DEFAULT_THEME_SETTINGS.orbStyle;
+  const validDensity: RowDensityId =
+    parsed.rowDensity === 'airy' || parsed.rowDensity === 'compact'
+      ? parsed.rowDensity
+      : DEFAULT_THEME_SETTINGS.rowDensity;
+  const validBackdrop: BackdropModeId =
+    parsed.backdrop === 'none' ||
+    parsed.backdrop === 'mica' ||
+    parsed.backdrop === 'acrylic'
+      ? parsed.backdrop
+      : DEFAULT_THEME_SETTINGS.backdrop;
+
+  return {
+    themeId: validTheme,
+    customBgColor:
+      typeof parsed.customBgColor === 'string' &&
+      /^#[0-9a-fA-F]{3,6}$/.test(parsed.customBgColor)
+        ? normalizeHex(parsed.customBgColor, '#060608')
+        : null,
+    accentColor: normalizeHex(
+      typeof parsed.accentColor === 'string' ? parsed.accentColor : null,
+      DEFAULT_THEME_SETTINGS.accentColor,
+    ),
+    ribbonColor: normalizeHex(
+      typeof parsed.ribbonColor === 'string' ? parsed.ribbonColor : null,
+      DEFAULT_THEME_SETTINGS.ribbonColor,
+    ),
+    ribbonTintStrength: clamp(
+      typeof parsed.ribbonTintStrength === 'number'
+        ? parsed.ribbonTintStrength
+        : DEFAULT_THEME_SETTINGS.ribbonTintStrength,
+      0,
+      1,
+    ),
+    heroVisual: validVisual,
+    ribbonBrightness: clamp(
+      typeof parsed.ribbonBrightness === 'number'
+        ? parsed.ribbonBrightness
+        : DEFAULT_THEME_SETTINGS.ribbonBrightness,
+      0.45,
+      1.5,
+    ),
+    ribbonSpeed: clamp(
+      typeof parsed.ribbonSpeed === 'number'
+        ? parsed.ribbonSpeed
+        : DEFAULT_THEME_SETTINGS.ribbonSpeed,
+      0.2,
+      2.0,
+    ),
+    fontId: validFont,
+    orbStyle: validOrb,
+    rowDensity: validDensity,
+    backdrop: validBackdrop,
+    soundEnabled:
+      typeof parsed.soundEnabled === 'boolean'
+        ? parsed.soundEnabled
+        : DEFAULT_THEME_SETTINGS.soundEnabled,
+  };
+}
+
 function loadInitialSettings(): ThemeSettings {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_THEME_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<ThemeSettings>;
-
-    const validTheme = THEME_PRESETS.some((p) => p.id === parsed.themeId)
-      ? (parsed.themeId as ThemePresetId)
-      : DEFAULT_THEME_SETTINGS.themeId;
-    const validVisual = HERO_VISUALS.some((v) => v.id === parsed.heroVisual)
-      ? (parsed.heroVisual as HeroVisualId)
-      : DEFAULT_THEME_SETTINGS.heroVisual;
-    const validFont = FONT_PRESETS.some((f) => f.id === parsed.fontId)
-      ? (parsed.fontId as FontPresetId)
-      : DEFAULT_THEME_SETTINGS.fontId;
-    const validOrb: OrbStyleId =
-      parsed.orbStyle === 'frosted' ||
-      parsed.orbStyle === 'minimal' ||
-      parsed.orbStyle === 'matte'
-        ? parsed.orbStyle
-        : DEFAULT_THEME_SETTINGS.orbStyle;
-    const validDensity: RowDensityId =
-      parsed.rowDensity === 'airy' || parsed.rowDensity === 'compact'
-        ? parsed.rowDensity
-        : DEFAULT_THEME_SETTINGS.rowDensity;
-
-    return {
-      themeId: validTheme,
-      customBgColor:
-        parsed.customBgColor && /^#[0-9a-fA-F]{3,6}$/.test(parsed.customBgColor)
-          ? normalizeHex(parsed.customBgColor, '#060608')
-          : null,
-      accentColor: normalizeHex(
-        parsed.accentColor,
-        DEFAULT_THEME_SETTINGS.accentColor,
-      ),
-      ribbonColor: normalizeHex(
-        parsed.ribbonColor,
-        DEFAULT_THEME_SETTINGS.ribbonColor,
-      ),
-      ribbonTintStrength: clamp(
-        parsed.ribbonTintStrength ?? DEFAULT_THEME_SETTINGS.ribbonTintStrength,
-        0,
-        1,
-      ),
-      heroVisual: validVisual,
-      ribbonBrightness: clamp(
-        parsed.ribbonBrightness ?? DEFAULT_THEME_SETTINGS.ribbonBrightness,
-        0.45,
-        1.5,
-      ),
-      ribbonSpeed: clamp(
-        parsed.ribbonSpeed ?? DEFAULT_THEME_SETTINGS.ribbonSpeed,
-        0.2,
-        2.0,
-      ),
-      fontId: validFont,
-      orbStyle: validOrb,
-      rowDensity: validDensity,
-    };
+    return sanitizeThemeSettings(JSON.parse(raw) as Partial<ThemeSettings>);
   } catch {
     return DEFAULT_THEME_SETTINGS;
   }
 }
 
+function loadInitialSavedPresets(): SavedThemePreset[] {
+  try {
+    const raw = window.localStorage.getItem(SAVED_PRESETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const clean: SavedThemePreset[] = [];
+    for (const item of parsed) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        typeof item.name === 'string' &&
+        item.name.trim().length > 0 &&
+        item.settings &&
+        typeof item.settings === 'object'
+      ) {
+        clean.push({
+          name: item.name.trim().slice(0, 32),
+          settings: sanitizeThemeSettings(item.settings as Partial<ThemeSettings>),
+        });
+      }
+    }
+    return clean;
+  } catch {
+    return [];
+  }
+}
+
+function encodeBase64Utf8(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return window.btoa(binary);
+}
+
+function decodeBase64Utf8(b64: string): string {
+  const binary = window.atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 export interface ThemeContextValue {
   settings: ThemeSettings;
+  savedPresets: SavedThemePreset[];
   effectiveBgHex: string;
   isLightTheme: boolean;
   effectiveAccentHex: string;
   heroShaderMode: number;
   updateTheme: (patch: Partial<ThemeSettings>) => void;
   resetTheme: () => void;
+  saveCustomPreset: (name: string) => boolean;
+  applySavedPreset: (name: string) => boolean;
+  deleteSavedPreset: (name: string) => void;
+  exportThemeCode: () => string;
+  importThemeCode: (code: string) => boolean;
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<ThemeSettings>(loadInitialSettings);
+  const [savedPresets, setSavedPresets] = useState<SavedThemePreset[]>(
+    loadInitialSavedPresets,
+  );
 
   const preset = useMemo(
     () =>
@@ -382,7 +514,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       isLightTheme ? '#181A22' : '#F4F4F6',
     );
     const accentLum = getRelativeLuminance(accent);
-    // Keep accent readable if user selects near-white accent on light theme
     if (isLightTheme && accentLum > 0.72) return '#1C1E26';
     if (!isLightTheme && accentLum < 0.06) return '#F4F4F6';
     return accent;
@@ -402,21 +533,59 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [settings]);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        SAVED_PRESETS_KEY,
+        JSON.stringify(savedPresets),
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [savedPresets]);
+
+  // Sync Windows 11 native backdrop via Tauri when running inside desktop shell
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.backdrop = settings.backdrop;
+
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      void invoke('set_window_backdrop', { mode: settings.backdrop }).catch(() => {
+        // Ignore when command is unavailable or unsupported on current OS
+      });
+    }
+  }, [settings.backdrop]);
+
+  useEffect(() => {
     const root = document.documentElement;
     const font =
       FONT_PRESETS.find((f) => f.id === settings.fontId) ?? FONT_PRESETS[0];
 
-    const elevated = settings.customBgColor
+    const elevatedHex = settings.customBgColor
       ? shiftHex(effectiveBgHex, isLightTheme ? 10 : 8)
       : preset.bgElevated;
-    const studio = settings.customBgColor
+    const studioHex = settings.customBgColor
       ? shiftHex(effectiveBgHex, isLightTheme ? -12 : 6)
       : preset.bgStudio;
 
+    const isTranslucent = settings.backdrop !== 'none';
+    const canvasCss = isTranslucent
+      ? isLightTheme
+        ? hexToRgba(effectiveBgHex, 0.58)
+        : settings.themeId === 'frosted' && !settings.customBgColor
+          ? 'rgba(8, 9, 13, 0.56)'
+          : hexToRgba(effectiveBgHex, 0.56)
+      : effectiveBgHex;
+    const elevatedCss = isTranslucent
+      ? hexToRgba(elevatedHex, isLightTheme ? 0.44 : 0.48)
+      : elevatedHex;
+    const studioCss = isTranslucent
+      ? hexToRgba(studioHex, isLightTheme ? 0.48 : 0.52)
+      : studioHex;
+
     root.dataset.theme = isLightTheme ? 'light' : 'dark';
-    root.style.setProperty('--bg-canvas', effectiveBgHex);
-    root.style.setProperty('--bg-elevated', elevated);
-    root.style.setProperty('--bg-studio', studio);
+    root.style.setProperty('--bg-canvas', canvasCss);
+    root.style.setProperty('--bg-elevated', elevatedCss);
+    root.style.setProperty('--bg-studio', studioCss);
     root.style.setProperty('--accent-color', effectiveAccentHex);
     root.style.setProperty('--font-sans', font.stack);
 
@@ -453,13 +622,29 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       root.style.setProperty('--status-high', '#C06C6C');
       root.style.setProperty('--status-idle', '#5E5E68');
     }
-  }, [effectiveAccentHex, effectiveBgHex, isLightTheme, preset, settings.fontId, settings.customBgColor]);
+  }, [
+    effectiveAccentHex,
+    effectiveBgHex,
+    isLightTheme,
+    preset,
+    settings.backdrop,
+    settings.customBgColor,
+    settings.fontId,
+    settings.themeId,
+  ]);
 
   const updateTheme = useCallback((patch: Partial<ThemeSettings>) => {
     setSettings((prev) => {
       const next: ThemeSettings = { ...prev, ...patch };
       if (patch.themeId !== undefined && patch.customBgColor === undefined) {
         next.customBgColor = null;
+      }
+      if (
+        patch.themeId === 'frosted' &&
+        patch.backdrop === undefined &&
+        prev.backdrop === 'none'
+      ) {
+        next.backdrop = 'acrylic';
       }
       if (patch.ribbonTintStrength !== undefined) {
         next.ribbonTintStrength = clamp(patch.ribbonTintStrength, 0, 1);
@@ -478,22 +663,95 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setSettings(DEFAULT_THEME_SETTINGS);
   }, []);
 
+  const saveCustomPreset = useCallback(
+    (name: string): boolean => {
+      const trimmed = name.trim().slice(0, 32);
+      if (!trimmed) return false;
+      setSavedPresets((prev) => {
+        const snapshot: ThemeSettings = { ...settings };
+        const idx = prev.findIndex(
+          (p) => p.name.toLowerCase() === trimmed.toLowerCase(),
+        );
+        if (idx >= 0) {
+          const copy = prev.slice();
+          copy[idx] = { name: trimmed, settings: snapshot };
+          return copy;
+        }
+        return [...prev, { name: trimmed, settings: snapshot }];
+      });
+      return true;
+    },
+    [settings],
+  );
+
+  const applySavedPreset = useCallback(
+    (name: string): boolean => {
+      const match = savedPresets.find((p) => p.name === name);
+      if (!match) return false;
+      setSettings(sanitizeThemeSettings(match.settings));
+      return true;
+    },
+    [savedPresets],
+  );
+
+  const deleteSavedPreset = useCallback((name: string) => {
+    setSavedPresets((prev) => prev.filter((p) => p.name !== name));
+  }, []);
+
+  const exportThemeCode = useCallback((): string => {
+    try {
+      return `${THEME_CODE_PREFIX}${encodeBase64Utf8(JSON.stringify(settings))}`;
+    } catch {
+      return '';
+    }
+  }, [settings]);
+
+  const importThemeCode = useCallback((code: string): boolean => {
+    try {
+      const trimmed = code.trim();
+      if (!trimmed.startsWith(THEME_CODE_PREFIX)) return false;
+      const b64 = trimmed.slice(THEME_CODE_PREFIX.length).trim();
+      if (!b64) return false;
+      const json = decodeBase64Utf8(b64);
+      const parsed = JSON.parse(json) as Partial<ThemeSettings>;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return false;
+      }
+      setSettings(sanitizeThemeSettings(parsed));
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
   const value = useMemo<ThemeContextValue>(
     () => ({
       settings,
+      savedPresets,
       effectiveBgHex,
       isLightTheme,
       effectiveAccentHex,
       heroShaderMode,
       updateTheme,
       resetTheme,
+      saveCustomPreset,
+      applySavedPreset,
+      deleteSavedPreset,
+      exportThemeCode,
+      importThemeCode,
     }),
     [
+      applySavedPreset,
+      deleteSavedPreset,
       effectiveAccentHex,
       effectiveBgHex,
+      exportThemeCode,
       heroShaderMode,
+      importThemeCode,
       isLightTheme,
       resetTheme,
+      saveCustomPreset,
+      savedPresets,
       settings,
       updateTheme,
     ],

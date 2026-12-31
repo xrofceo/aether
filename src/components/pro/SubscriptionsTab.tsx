@@ -1,7 +1,23 @@
 import { useState, type FormEvent } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { QrCode } from 'lucide-react';
 import { useAether } from '../../state/AetherContext';
+import { useFeatures } from '../../state/FeaturesContext';
+import { useI18n } from '../../i18n';
 import { AETHER_EASE_VELVET } from '../../motion/presets';
+
+function formatGb(bytes: number): string {
+  if (bytes <= 0) return '0 GB';
+  return `${(bytes / 1_073_741_824).toFixed(1)} GB`;
+}
+
+function formatDaysLeft(expireUnix: number | null): string | null {
+  if (!expireUnix) return null;
+  const diffDays = Math.ceil((expireUnix * 1000 - Date.now()) / 86_400_000);
+  if (diffDays < 0) return 'Expired';
+  if (diffDays === 0) return 'Today';
+  return `${diffDays}d`;
+}
 
 function formatRelativeTime(isoString?: string): string {
   if (!isoString) return 'Never';
@@ -17,6 +33,8 @@ function formatRelativeTime(isoString?: string): string {
 
 export function SubscriptionsTab() {
   const { groups, updateSubscription, addGroup, deleteGroup } = useAether();
+  const { subscriptionInfo, refreshSubscriptionInfo, rememberSubscriptionUrl, openQrShow } = useFeatures();
+  const { t } = useI18n();
   const prefersReducedMotion = Boolean(useReducedMotion());
 
   const [syncingId, setSyncingId] = useState<number | null>(null);
@@ -31,6 +49,7 @@ export function SubscriptionsTab() {
     setSyncingId(groupId);
     try {
       await updateSubscription(groupId);
+      await refreshSubscriptionInfo(groupId);
     } finally {
       setSyncingId(null);
     }
@@ -53,6 +72,9 @@ export function SubscriptionsTab() {
     setFormError(null);
     try {
       await addGroup(trimmedName, trimmedUrl || undefined);
+      if (trimmedUrl) {
+        rememberSubscriptionUrl(groups.length + 1, trimmedUrl);
+      }
       setName('');
       setUrl('');
       setFormOpen(false);
@@ -80,47 +102,80 @@ export function SubscriptionsTab() {
             const isSyncing = syncingId === group.id;
             const profileWord =
               group.profileCount === 1 ? 'profile' : 'profiles';
+            const subInfo = subscriptionInfo[group.id];
+            const usedBytes = subInfo ? subInfo.uploadBytes + subInfo.downloadBytes : 0;
+            const totalBytes = subInfo?.totalBytes ?? 0;
+            const pct = totalBytes > 0 ? Math.min(100, Math.round((usedBytes / totalBytes) * 100)) : 0;
+            const daysLeft = subInfo ? formatDaysLeft(subInfo.expireUnix) : null;
+
             return (
               <div
                 key={group.id}
-                className="h-[56px] flex items-center justify-between gap-4 border-b border-white/[0.04]"
+                className="py-3 flex flex-col gap-1.5 border-b border-[var(--border-hairline)]"
               >
-                <div className="min-w-0">
-                  <div className="text-[13.5px] font-normal text-[#E8E8EE] leading-[1.25] truncate">
-                    {group.name}
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-normal text-[var(--text-primary)] leading-[1.25] truncate">
+                      {group.name}
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-muted)] tabular-nums leading-[1.3] mt-0.5 truncate">
+                      {group.profileCount} {profileWord} · {formatRelativeTime(group.lastUpdatedAt)}
+                      {subInfo && totalBytes > 0
+                        ? ` · ${formatGb(usedBytes)} / ${formatGb(totalBytes)}${daysLeft ? ` · ${daysLeft}` : ''}`
+                        : ''}
+                    </div>
                   </div>
-                  <div className="text-[11.5px] text-[#6E6E78] tabular-nums leading-[1.3] mt-0.5 truncate">
-                    {group.profileCount} {profileWord} · Updated{' '}
-                    {formatRelativeTime(group.lastUpdatedAt)}
+
+                  <div className="flex items-center gap-3.5 shrink-0">
+                    {group.url && (
+                      <button
+                        type="button"
+                        aria-label={`Show QR for ${group.name}`}
+                        onClick={() => openQrShow(group.name, group.url!)}
+                        className="text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+                      >
+                        <QrCode className="h-3.5 w-3.5" strokeWidth={1.5} />
+                      </button>
+                    )}
+                    {group.isSubscription && (
+                      <button
+                        type="button"
+                        disabled={isSyncing}
+                        onClick={() => void handleSync(group.id)}
+                        className={`text-[12px] transition-colors ${
+                          isSyncing
+                            ? 'text-[var(--text-dim)]'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {isSyncing ? '...' : t.subscriptions.sync}
+                      </button>
+                    )}
+                    {groups.length > 1 && (
+                      <button
+                        type="button"
+                        aria-label={`Delete group ${group.name}`}
+                        onClick={() => void deleteGroup(group.id)}
+                        className="text-[12px] text-[var(--text-muted)] hover:text-[#C06C6C] transition-colors"
+                      >
+                        Delete
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-4 shrink-0">
-                  {group.isSubscription && (
-                    <button
-                      type="button"
-                      disabled={isSyncing}
-                      onClick={() => void handleSync(group.id)}
-                      className={`text-[12px] transition-colors ${
-                        isSyncing
-                          ? 'text-[#5E5E68]'
-                          : 'text-[#8E8E98] hover:text-[#F4F4F6]'
-                      }`}
-                    >
-                      {isSyncing ? 'Syncing...' : 'Sync'}
-                    </button>
-                  )}
-                  {groups.length > 1 && (
-                    <button
-                      type="button"
-                      aria-label={`Delete group ${group.name}`}
-                      onClick={() => void deleteGroup(group.id)}
-                      className="text-[12px] text-[#6E6E78] hover:text-[#C06C6C] transition-colors"
-                    >
-                      Delete
-                    </button>
-                  )}
-                </div>
+                {subInfo && totalBytes > 0 && (
+                  <div className="h-[1.5px] w-full rounded-full bg-[var(--border-hairline)] overflow-hidden">
+                    <div
+                      className="h-full transition-all duration-300"
+                      style={{
+                        width: `${pct}%`,
+                        backgroundColor: 'var(--accent-color)',
+                        opacity: 0.72,
+                      }}
+                    />
+                  </div>
+                )}
               </div>
             );
           })}

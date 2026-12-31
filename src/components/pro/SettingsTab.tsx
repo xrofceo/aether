@@ -1,6 +1,14 @@
 import { useState, type ReactNode } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { useAether } from '../../state/AetherContext';
+import { useFeatures, type WifiRuleAction } from '../../state/FeaturesContext';
+import { useI18n } from '../../i18n';
+import {
+  checkIpDiagnostics,
+  runQuickSpeedtest,
+  type IpDiagnosticsDto,
+  type SpeedtestResultDto,
+} from '../../lib/windowBridge';
 import { AETHER_EASE_VELVET, AETHER_SPRING_SNAPPY } from '../../motion/presets';
 
 interface HairlineToggleProps {
@@ -99,7 +107,56 @@ export function SettingsTab() {
     setAutoCheckUpdates,
     notify,
   } = useAether();
+  const {
+    autoFailover,
+    setAutoFailover,
+    resumeReconnect,
+    setResumeReconnect,
+    autostartEnabled,
+    startMinimized,
+    updateAutostart,
+    wifiRules,
+    currentWifiSsid,
+    addWifiRule,
+    removeWifiRule,
+    pauseLabel,
+    pauseFor,
+    resumeFromPause,
+  } = useFeatures();
+  const { locale, setLocale, t } = useI18n();
   const prefersReducedMotion = Boolean(useReducedMotion());
+
+  const [diagResult, setDiagResult] = useState<IpDiagnosticsDto | null>(null);
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [speedResult, setSpeedResult] = useState<SpeedtestResultDto | null>(null);
+  const [speedLoading, setSpeedLoading] = useState(false);
+  const [wifiAction, setWifiAction] = useState<WifiRuleAction>('auto-connect');
+
+  const handleRunDiagnostics = async () => {
+    if (diagLoading) return;
+    setDiagLoading(true);
+    try {
+      const res = await checkIpDiagnostics();
+      setDiagResult(res);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Diagnostics failed');
+    } finally {
+      setDiagLoading(false);
+    }
+  };
+
+  const handleRunSpeedtest = async () => {
+    if (speedLoading) return;
+    setSpeedLoading(true);
+    try {
+      const res = await runQuickSpeedtest();
+      setSpeedResult(res);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Speedtest failed');
+    } finally {
+      setSpeedLoading(false);
+    }
+  };
 
   const [registeringWarp, setRegisteringWarp] = useState(false);
   const [restarting, setRestarting] = useState(false);
@@ -296,13 +353,232 @@ export function SettingsTab() {
       />
 
       <SettingRow
-        title="Updates"
+        title={t.settings.language}
+        description="Interface language / Язык интерфейса"
+        control={
+          <div className="inline-flex rounded-[7px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] p-0.5">
+            {(['en', 'ru'] as const).map((code) => (
+              <button
+                key={code}
+                type="button"
+                onClick={() => setLocale(code)}
+                className={`h-[24px] px-2.5 rounded-[5px] text-[11px] uppercase tracking-[0.06em] transition-colors ${
+                  locale === code
+                    ? 'bg-[var(--surface-glass-active)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {code}
+              </button>
+            ))}
+          </div>
+        }
+      />
+
+      <SettingRow
+        title={t.settings.autoFailover}
+        description="Automatically switch to the next fastest node if current drops"
+        control={
+          <HairlineToggle
+            checked={autoFailover}
+            label="Toggle Auto-Failover"
+            onChange={() => setAutoFailover(!autoFailover)}
+          />
+        }
+      />
+
+      <SettingRow
+        title={t.settings.resumeReconnect}
+        description="Refresh VPN tunnel cleanly after Windows sleep or hibernation"
+        control={
+          <HairlineToggle
+            checked={resumeReconnect}
+            label="Toggle Resume Reconnect"
+            onChange={() => setResumeReconnect(!resumeReconnect)}
+          />
+        }
+      />
+
+      <SettingRow
+        title={t.settings.pauseVpn}
+        description={
+          pauseLabel
+            ? `Paused — auto-resuming in ${pauseLabel}`
+            : 'Temporarily pause VPN and auto-reconnect later'
+        }
+        control={
+          pauseLabel ? (
+            <button
+              type="button"
+              onClick={() => void resumeFromPause()}
+              style={{ color: 'var(--accent-color)' }}
+              className="text-[12px] font-medium hover:opacity-100 opacity-90"
+            >
+              Resume Now
+            </button>
+          ) : (
+            <div className="flex items-center gap-3">
+              {[5, 15, 60].map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => void pauseFor(m)}
+                  className="text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors tabular-nums"
+                >
+                  {m}m
+                </button>
+              ))}
+            </div>
+          )
+        }
+      />
+
+      <SettingRow
+        title={t.settings.autostart}
+        description="Launch Aether automatically when signing into Windows"
+        control={
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() => void updateAutostart(autostartEnabled, !startMinimized)}
+              className={`text-[11px] transition-colors ${
+                startMinimized
+                  ? 'text-[var(--text-primary)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+              }`}
+            >
+              {t.settings.startInTray} {startMinimized ? '✓' : ''}
+            </button>
+            <HairlineToggle
+              checked={autostartEnabled}
+              label="Toggle Autostart"
+              onChange={() => void updateAutostart(!autostartEnabled, startMinimized)}
+            />
+          </div>
+        }
+      />
+
+      <SettingRow
+        title={t.settings.wifiRules}
+        description={
+          currentWifiSsid
+            ? `Connected Wi-Fi: ${currentWifiSsid}`
+            : 'Assign automatic VPN actions per Wi-Fi network'
+        }
+        control={
+          currentWifiSsid ? (
+            <div className="flex items-center gap-2">
+              <select
+                value={wifiAction}
+                onChange={(e) => setWifiAction(e.target.value as WifiRuleAction)}
+                className="bg-[var(--bg-elevated)] border border-[var(--border-hairline)] rounded-[6px] px-2 py-1 text-[11px] text-[var(--text-primary)]"
+              >
+                <option value="auto-connect">Auto-Connect</option>
+                <option value="full-tun">Full TUN</option>
+                <option value="bypass-ru">RU Bypass</option>
+                <option value="disconnect">Disconnect</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => addWifiRule(currentWifiSsid, wifiAction)}
+                className="text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                + Add
+              </button>
+            </div>
+          ) : (
+            <span className="text-[11px] text-[var(--text-dim)]">No Wi-Fi</span>
+          )
+        }
+        note={
+          wifiRules.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {wifiRules.map((rule) => (
+                <button
+                  key={rule.ssid}
+                  type="button"
+                  onClick={() => removeWifiRule(rule.ssid)}
+                  title="Click to remove rule"
+                  className="text-[10.5px] px-2 py-0.5 rounded-[5px] border border-[var(--border-hairline)] text-[var(--text-secondary)] hover:text-[#C06C6C]"
+                >
+                  {rule.ssid} → {rule.action} ×
+                </button>
+              ))}
+            </div>
+          ) : null
+        }
+      />
+
+      <SettingRow
+        title={t.settings.diagnostics}
+        description="Compare direct vs tunnel IP, country, leak check & 5 MB speedtest"
+        control={
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              disabled={diagLoading}
+              onClick={() => void handleRunDiagnostics()}
+              className="text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:text-[var(--text-dim)] transition-colors"
+            >
+              {diagLoading ? 'Checking...' : 'Check IP'}
+            </button>
+            <button
+              type="button"
+              disabled={speedLoading}
+              onClick={() => void handleRunSpeedtest()}
+              className="text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:text-[var(--text-dim)] transition-colors"
+            >
+              {speedLoading ? 'Testing...' : t.settings.speedtest}
+            </button>
+          </div>
+        }
+        note={
+          diagResult || speedResult ? (
+            <div className="flex flex-wrap gap-x-5 gap-y-1 text-[11px] tabular-nums text-[var(--text-muted)]">
+              {diagResult && (
+                <>
+                  <span>
+                    Direct: {diagResult.directIp ?? '—'}
+                    {diagResult.directCountry ? ` (${diagResult.directCountry})` : ''}
+                  </span>
+                  <span>
+                    Tunnel: {diagResult.proxyIp ?? '—'}
+                    {diagResult.proxyCountry ? ` (${diagResult.proxyCountry})` : ''}
+                    {diagResult.latencyMs ? ` · ${diagResult.latencyMs}ms` : ''}
+                  </span>
+                  {diagResult.dnsLeakWarning && (
+                    <span className="text-[#C49B5F]">IP leak detected</span>
+                  )}
+                </>
+              )}
+              {speedResult && (
+                <span style={{ color: 'var(--accent-color)' }}>
+                  ↓ {speedResult.downloadMbps.toFixed(1)} Mbps · {speedResult.latencyMs}ms TTFB
+                </span>
+              )}
+            </div>
+          ) : null
+        }
+      />
+
+      <SettingRow
+        title={t.settings.globalHotkeys}
+        description="System-wide shortcuts (work even when minimized to tray)"
+        control={
+          <span className="text-[10.5px] font-mono text-[var(--text-muted)]">
+            Ctrl+Alt+V / B / A
+          </span>
+        }
+      />
+
+      <SettingRow
+        title={t.settings.updates}
         description={
           installingUpdate && updateProgress
             ? updateProgress.message
             : updateInfo?.statusMessage
               ? `github.com/xrofceo/aether · v${updateInfo.currentVersion} · ${updateInfo.statusMessage}`
-              : 'github.com/xrofceo/aether · v0.1.0'
+              : 'github.com/xrofceo/aether · v0.2.0'
         }
         control={
           <div className="flex items-center gap-4">

@@ -1,4 +1,14 @@
-import { RotateCcw } from 'lucide-react';
+import { useState } from 'react';
+import {
+  Bookmark,
+  Check,
+  Copy,
+  RotateCcw,
+  Trash2,
+  Upload,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import {
   ACCENT_COLOR_SWATCHES,
   FONT_PRESETS,
@@ -6,10 +16,12 @@ import {
   RIBBON_COLOR_SWATCHES,
   THEME_PRESETS,
   useTheme,
+  type BackdropModeId,
   type OrbStyleId,
   type RowDensityId,
 } from '../../state/ThemeContext';
 import { useAether } from '../../state/AetherContext';
+import { playClickSound } from '../../lib/sound';
 
 const ORB_STYLES: { id: OrbStyleId; label: string }[] = [
   { id: 'frosted', label: 'Frosted' },
@@ -20,6 +32,12 @@ const ORB_STYLES: { id: OrbStyleId; label: string }[] = [
 const DENSITY_OPTIONS: { id: RowDensityId; label: string }[] = [
   { id: 'airy', label: 'Airy' },
   { id: 'compact', label: 'Compact' },
+];
+
+const BACKDROP_OPTIONS: { id: BackdropModeId; label: string }[] = [
+  { id: 'none', label: 'Solid' },
+  { id: 'mica', label: 'Mica' },
+  { id: 'acrylic', label: 'Acrylic' },
 ];
 
 function SectionLabel({ children }: { children: string }) {
@@ -74,19 +92,71 @@ function RangeRow({
 export function AppearanceTab() {
   const {
     settings,
+    savedPresets,
     effectiveBgHex,
     effectiveAccentHex,
     updateTheme,
     resetTheme,
+    saveCustomPreset,
+    applySavedPreset,
+    deleteSavedPreset,
+    exportThemeCode,
+    importThemeCode,
   } = useTheme();
   const { notify } = useAether();
+
+  const [presetName, setPresetName] = useState('');
+  const [importInput, setImportInput] = useState('');
+  const [copiedCode, setCopiedCode] = useState(false);
 
   const ribbonVisuals = HERO_VISUALS.filter((v) => v.group === 'ribbon');
   const altVisuals = HERO_VISUALS.filter((v) => v.group === 'alt');
 
+  const tick = () => {
+    if (settings.soundEnabled) playClickSound();
+  };
+
   const handleReset = () => {
+    tick();
     resetTheme();
     notify('Appearance reset to defaults');
+  };
+
+  const handleSavePreset = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = presetName.trim();
+    if (!trimmed) return;
+    if (saveCustomPreset(trimmed)) {
+      tick();
+      setPresetName('');
+      notify(`Saved preset "${trimmed}"`);
+    }
+  };
+
+  const handleCopyCode = async () => {
+    const code = exportThemeCode();
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      tick();
+      setCopiedCode(true);
+      notify('Theme code copied');
+      window.setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      notify('Clipboard unavailable');
+    }
+  };
+
+  const handleImportCode = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!importInput.trim()) return;
+    if (importThemeCode(importInput)) {
+      tick();
+      setImportInput('');
+      notify('Theme code imported');
+    } else {
+      notify('Invalid theme code');
+    }
   };
 
   return (
@@ -115,7 +185,10 @@ export function AppearanceTab() {
             {settings.customBgColor && (
               <button
                 type="button"
-                onClick={() => updateTheme({ customBgColor: null })}
+                onClick={() => {
+                  tick();
+                  updateTheme({ customBgColor: null });
+                }}
                 className="text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
               >
                 Clear
@@ -124,7 +197,7 @@ export function AppearanceTab() {
           </div>
         </div>
 
-        <div className="grid grid-cols-5 gap-1.5">
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
           {THEME_PRESETS.map((preset) => {
             const active =
               !settings.customBgColor && settings.themeId === preset.id;
@@ -132,7 +205,10 @@ export function AppearanceTab() {
               <button
                 key={preset.id}
                 type="button"
-                onClick={() => updateTheme({ themeId: preset.id })}
+                onClick={() => {
+                  tick();
+                  updateTheme({ themeId: preset.id });
+                }}
                 className={`flex items-center justify-center gap-1.5 h-[32px] px-2 rounded-[8px] border text-[11.5px] whitespace-nowrap transition-colors ${
                   active
                     ? 'border-[var(--border-rim-bright)] bg-[var(--surface-glass-active)] text-[var(--text-primary)]'
@@ -143,14 +219,21 @@ export function AppearanceTab() {
                   aria-hidden="true"
                   className="h-[9px] w-[9px] rounded-full shrink-0"
                   style={{
-                    backgroundColor: preset.bgCanvas,
+                    backgroundColor:
+                      preset.id === 'frosted'
+                        ? 'rgba(180, 206, 232, 0.35)'
+                        : preset.bgCanvas,
                     boxShadow: preset.isLight
                       ? 'inset 0 0 0 1px rgba(0,0,0,0.22)'
-                      : 'inset 0 0 0 1px rgba(255,255,255,0.26)',
+                      : 'inset 0 0 0 1px rgba(255,255,255,0.28)',
                   }}
                 />
                 <span className="truncate">
-                  {preset.id === 'frost' ? 'Frost' : preset.label}
+                  {preset.id === 'frost'
+                    ? 'Frost'
+                    : preset.id === 'frosted'
+                      ? 'Frosted'
+                      : preset.label}
                 </span>
               </button>
             );
@@ -158,7 +241,62 @@ export function AppearanceTab() {
         </div>
       </section>
 
-      {/* 2. Hero Visual Mode (Ribbons + Alternatives) */}
+      {/* 2. Window Backdrop & Glass Sound Feedback */}
+      <section className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-[var(--border-hairline)]">
+        <div>
+          <SectionLabel>Backdrop</SectionLabel>
+          <div className="inline-flex rounded-[8px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] p-0.5">
+            {BACKDROP_OPTIONS.map((option) => {
+              const active = settings.backdrop === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  onClick={() => {
+                    tick();
+                    updateTheme({ backdrop: option.id });
+                  }}
+                  className={`h-[26px] px-3 rounded-[6px] text-[11.5px] transition-colors ${
+                    active
+                      ? 'bg-[var(--surface-glass-active)] text-[var(--text-primary)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div>
+          <SectionLabel>Sound Feedback</SectionLabel>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={settings.soundEnabled}
+            onClick={() => {
+              const next = !settings.soundEnabled;
+              updateTheme({ soundEnabled: next });
+              if (next) playClickSound();
+            }}
+            className={`inline-flex items-center gap-2 h-[30px] px-3 rounded-[8px] border text-[11.5px] transition-colors ${
+              settings.soundEnabled
+                ? 'border-[var(--border-rim-bright)] bg-[var(--surface-glass-active)] text-[var(--text-primary)]'
+                : 'border-[var(--border-hairline)] bg-[var(--surface-glass)] text-[var(--text-secondary)] hover:border-[var(--border-rim)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            {settings.soundEnabled ? (
+              <Volume2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+            ) : (
+              <VolumeX className="h-3.5 w-3.5" strokeWidth={1.5} />
+            )}
+            <span>Glass Clicks</span>
+          </button>
+        </div>
+      </section>
+
+      {/* 3. Hero Visual Mode (Ribbons + Alternatives) */}
       <section className="pb-4 border-b border-[var(--border-hairline)]">
         <SectionLabel>Hero Visual</SectionLabel>
 
@@ -172,7 +310,10 @@ export function AppearanceTab() {
               <button
                 key={visual.id}
                 type="button"
-                onClick={() => updateTheme({ heroVisual: visual.id })}
+                onClick={() => {
+                  tick();
+                  updateTheme({ heroVisual: visual.id });
+                }}
                 className={`flex flex-col items-start text-left px-3 py-2 rounded-[8px] border transition-colors ${
                   active
                     ? 'border-[var(--border-rim-bright)] bg-[var(--surface-glass-active)]'
@@ -206,7 +347,10 @@ export function AppearanceTab() {
               <button
                 key={visual.id}
                 type="button"
-                onClick={() => updateTheme({ heroVisual: visual.id })}
+                onClick={() => {
+                  tick();
+                  updateTheme({ heroVisual: visual.id });
+                }}
                 className={`flex flex-col items-start text-left px-3 py-2 rounded-[8px] border transition-colors ${
                   active
                     ? 'border-[var(--border-rim-bright)] bg-[var(--surface-glass-active)]'
@@ -231,7 +375,7 @@ export function AppearanceTab() {
         </div>
       </section>
 
-      {/* 3. Visual Color & Shader Tuning */}
+      {/* 4. Visual Color & Shader Tuning */}
       <section className="pb-4 border-b border-[var(--border-hairline)]">
         <div className="flex items-center justify-between mb-2.5">
           <div className="text-[10.5px] font-medium uppercase tracking-[0.09em] text-[var(--text-muted)]">
@@ -266,15 +410,16 @@ export function AppearanceTab() {
                 type="button"
                 title={swatch.label}
                 aria-label={`Ribbon color ${swatch.label}`}
-                onClick={() =>
+                onClick={() => {
+                  tick();
                   updateTheme({
                     ribbonColor: swatch.hex,
                     ribbonTintStrength:
                       swatch.hex === '#F5F7FA'
                         ? 0.08
                         : Math.max(settings.ribbonTintStrength, 0.38),
-                  })
-                }
+                  });
+                }}
                 className={`h-[20px] w-[20px] rounded-full transition-transform hover:scale-110 ${
                   active
                     ? 'ring-1 ring-offset-2 ring-offset-[var(--bg-canvas)] ring-[var(--text-primary)]'
@@ -317,7 +462,7 @@ export function AppearanceTab() {
         </div>
       </section>
 
-      {/* 4. UI Accent Color */}
+      {/* 5. UI Accent Color */}
       <section className="pb-4 border-b border-[var(--border-hairline)]">
         <div className="flex items-center justify-between mb-2.5">
           <div className="text-[10.5px] font-medium uppercase tracking-[0.09em] text-[var(--text-muted)]">
@@ -349,7 +494,10 @@ export function AppearanceTab() {
                 type="button"
                 title={swatch.label}
                 aria-label={`Accent color ${swatch.label}`}
-                onClick={() => updateTheme({ accentColor: swatch.hex })}
+                onClick={() => {
+                  tick();
+                  updateTheme({ accentColor: swatch.hex });
+                }}
                 className={`h-[20px] w-[20px] rounded-full transition-transform hover:scale-110 ${
                   active
                     ? 'ring-1 ring-offset-2 ring-offset-[var(--bg-canvas)] ring-[var(--text-primary)]'
@@ -362,7 +510,7 @@ export function AppearanceTab() {
         </div>
       </section>
 
-      {/* 5. Typography */}
+      {/* 6. Typography */}
       <section className="pb-4 border-b border-[var(--border-hairline)]">
         <SectionLabel>Typography</SectionLabel>
         <div className="flex flex-wrap gap-2">
@@ -372,7 +520,10 @@ export function AppearanceTab() {
               <button
                 key={font.id}
                 type="button"
-                onClick={() => updateTheme({ fontId: font.id })}
+                onClick={() => {
+                  tick();
+                  updateTheme({ fontId: font.id });
+                }}
                 style={{ fontFamily: font.stack }}
                 className={`h-[32px] px-3.5 rounded-[8px] border text-[12.5px] transition-colors ${
                   active
@@ -387,8 +538,8 @@ export function AppearanceTab() {
         </div>
       </section>
 
-      {/* 6. Orb Style & Row Density */}
-      <section className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-[var(--border-hairline)]">
+      {/* 7. Orb Style & Row Density */}
+      <section className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[var(--border-hairline)]">
         <div>
           <SectionLabel>Connect Orb</SectionLabel>
           <div className="inline-flex rounded-[8px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] p-0.5">
@@ -398,7 +549,10 @@ export function AppearanceTab() {
                 <button
                   key={option.id}
                   type="button"
-                  onClick={() => updateTheme({ orbStyle: option.id })}
+                  onClick={() => {
+                    tick();
+                    updateTheme({ orbStyle: option.id });
+                  }}
                   className={`h-[26px] px-3 rounded-[6px] text-[11.5px] transition-colors ${
                     active
                       ? 'bg-[var(--surface-glass-active)] text-[var(--text-primary)]'
@@ -421,7 +575,10 @@ export function AppearanceTab() {
                 <button
                   key={option.id}
                   type="button"
-                  onClick={() => updateTheme({ rowDensity: option.id })}
+                  onClick={() => {
+                    tick();
+                    updateTheme({ rowDensity: option.id });
+                  }}
                   className={`h-[26px] px-3 rounded-[6px] text-[11.5px] transition-colors ${
                     active
                       ? 'bg-[var(--surface-glass-active)] text-[var(--text-primary)]'
@@ -434,6 +591,102 @@ export function AppearanceTab() {
             })}
           </div>
         </div>
+      </section>
+
+      {/* 8. Custom Presets & Share */}
+      <section className="pb-4 border-b border-[var(--border-hairline)] flex flex-col gap-3">
+        <div className="flex items-center justify-between">
+          <div className="text-[10.5px] font-medium uppercase tracking-[0.09em] text-[var(--text-muted)]">
+            Custom Presets & Share
+          </div>
+          <button
+            type="button"
+            onClick={handleCopyCode}
+            className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+          >
+            {copiedCode ? (
+              <Check className="h-3 w-3 text-[var(--status-low)]" strokeWidth={1.7} />
+            ) : (
+              <Copy className="h-3 w-3" strokeWidth={1.5} />
+            )}
+            <span>{copiedCode ? 'Copied' : 'Copy Code'}</span>
+          </button>
+        </div>
+
+        {/* Save current look */}
+        <form onSubmit={handleSavePreset} className="flex items-center gap-2">
+          <input
+            type="text"
+            value={presetName}
+            onChange={(e) => setPresetName(e.target.value)}
+            maxLength={32}
+            placeholder="Preset name..."
+            className="flex-1 h-[30px] px-2.5 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-dim)] focus:border-[var(--border-rim-bright)] transition-colors"
+          />
+          <button
+            type="submit"
+            disabled={!presetName.trim()}
+            className="inline-flex items-center gap-1.5 h-[30px] px-3 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-rim)] hover:text-[var(--text-primary)] disabled:opacity-40 transition-colors"
+          >
+            <Bookmark className="h-3 w-3" strokeWidth={1.5} />
+            <span>Save</span>
+          </button>
+        </form>
+
+        {/* Saved presets chips */}
+        {savedPresets.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {savedPresets.map((preset) => (
+              <div
+                key={preset.name}
+                className="inline-flex items-center h-[28px] rounded-[7px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] overflow-hidden"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (applySavedPreset(preset.name)) {
+                      tick();
+                      notify(`Applied "${preset.name}"`);
+                    }
+                  }}
+                  className="h-full px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-glass-hover)] transition-colors"
+                >
+                  {preset.name}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Delete preset ${preset.name}`}
+                  onClick={() => {
+                    tick();
+                    deleteSavedPreset(preset.name);
+                  }}
+                  className="h-full px-1.5 border-l border-[var(--border-hairline)] text-[var(--text-dim)] hover:text-[var(--status-high)] hover:bg-[var(--surface-glass-hover)] transition-colors"
+                >
+                  <Trash2 className="h-3 w-3" strokeWidth={1.5} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Import theme code */}
+        <form onSubmit={handleImportCode} className="flex items-center gap-2">
+          <input
+            type="text"
+            value={importInput}
+            onChange={(e) => setImportInput(e.target.value)}
+            placeholder="Paste AETHER1:... code"
+            className="flex-1 h-[30px] px-2.5 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] text-[11px] font-mono text-[var(--text-primary)] placeholder:text-[var(--text-dim)] focus:border-[var(--border-rim-bright)] transition-colors"
+          />
+          <button
+            type="submit"
+            disabled={!importInput.trim()}
+            className="inline-flex items-center gap-1.5 h-[30px] px-3 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-rim)] hover:text-[var(--text-primary)] disabled:opacity-40 transition-colors"
+          >
+            <Upload className="h-3 w-3" strokeWidth={1.5} />
+            <span>Import</span>
+          </button>
+        </form>
       </section>
 
       {/* Reset Action */}

@@ -8,7 +8,7 @@ export interface TitlebarProps {
 }
 
 export function Titlebar({ className = 'relative' }: TitlebarProps) {
-  const { windowMode, toggleWindowMode, actionNotice } = useAether();
+  const { windowMode, setWindowMode, toggleWindowMode, actionNotice } = useAether();
   const isPro = windowMode === 'pro';
 
   return (
@@ -37,7 +37,7 @@ export function Titlebar({ className = 'relative' }: TitlebarProps) {
               animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
               exit={{ opacity: 0, y: -2, filter: 'blur(2px)' }}
               transition={{ duration: 0.2, ease: AETHER_EASE_VELVET }}
-              className="text-[11px] leading-none tracking-[-0.005em] text-[#8E8E98]"
+              className="text-[11px] leading-none tracking-[-0.005em] text-[var(--text-secondary)]"
             >
               {actionNotice}
             </motion.span>
@@ -48,11 +48,21 @@ export function Titlebar({ className = 'relative' }: TitlebarProps) {
       <div className="no-drag relative z-10 flex items-center gap-0.5 pr-3">
         <button
           type="button"
+          onClick={() => setWindowMode('mini')}
+          aria-label="Mini Pill mode"
+          title="Mini Pill"
+          className="no-drag group flex h-[28px] w-[28px] items-center justify-center rounded-[6px] text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-glass-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-rim-bright)]"
+        >
+          <span className="h-[6px] w-[12px] rounded-full border border-current opacity-80 transition-opacity group-hover:opacity-100" />
+        </button>
+
+        <button
+          type="button"
           onClick={toggleWindowMode}
           aria-label="Toggle Pro Mode"
           aria-pressed={isPro}
           title="Toggle Pro Mode (Ctrl+\)"
-          className="no-drag group flex h-[28px] w-[28px] items-center justify-center rounded-[6px] transition-colors hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40"
+          className="no-drag group flex h-[28px] w-[28px] items-center justify-center rounded-[6px] transition-colors hover:bg-[var(--surface-glass-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-rim-bright)]"
         >
           <span
             className={`flex h-[12px] w-[12px] items-center justify-center rounded-full border transition-colors duration-200 ${
@@ -74,9 +84,9 @@ export function Titlebar({ className = 'relative' }: TitlebarProps) {
           onClick={() => void minimizeNativeWindow()}
           aria-label="Minimize window"
           title="Minimize"
-          className="no-drag group flex h-[28px] w-[28px] items-center justify-center rounded-[6px] transition-colors hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40"
+          className="no-drag group flex h-[28px] w-[28px] items-center justify-center rounded-[6px] transition-colors hover:bg-[var(--surface-glass-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-rim-bright)]"
         >
-          <span className="h-[1px] w-[10px] bg-[#8E8E98] transition-colors duration-200 group-hover:bg-[#F4F4F6]" />
+          <span className="h-[1px] w-[10px] bg-[var(--text-secondary)] transition-colors duration-200 group-hover:bg-[var(--text-primary)]" />
         </button>
 
         <button
@@ -84,7 +94,7 @@ export function Titlebar({ className = 'relative' }: TitlebarProps) {
           onClick={() => void closeNativeWindow()}
           aria-label="Close window"
           title="Close"
-          className="no-drag group flex h-[28px] w-[28px] items-center justify-center rounded-[6px] text-[#8E8E98] transition-colors hover:bg-white/[0.04] hover:text-[#F4F4F6] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40"
+          className="no-drag group flex h-[28px] w-[28px] items-center justify-center rounded-[6px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-glass-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-rim-bright)]"
         >
           <svg
             width="10"

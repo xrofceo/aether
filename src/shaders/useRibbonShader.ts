@@ -23,7 +23,7 @@ export interface RibbonUniformTargets {
   pulse: number;
   /** Incrementing integer that triggers a clean 1.15s expanding shockwave (uPulse: 0 -> 1). */
   pulseTrigger?: number;
-  /** Active visual mode: 0=glass, 1=chrome, 2=prism, 3=knot, 4=rings, 5=horizon. */
+  /** Active visual mode: 0=glass, 1=chrome, 2=prism, 3=knot, 4=rings, 5=horizon, 6=lens, 7=mobius, 8=aurora. */
   heroMode?: number;
   /** Normalized RGB tint color. */
   tintColor?: [number, number, number];
@@ -37,6 +37,8 @@ export interface RibbonUniformTargets {
   bgColor?: [number, number, number];
   /** Whether the active theme is light mode. */
   isLight?: boolean;
+  /** Clear canvas to transparent alpha 0.0 (for frosted/Mica/Acrylic backdrops). */
+  transparent?: boolean;
 }
 
 export interface AetherShaderStats {
@@ -74,6 +76,7 @@ const DEFAULT_TARGETS: Required<
   speed: 1.0,
   bgColor: [0.023529, 0.023529, 0.031373],
   isLight: false,
+  transparent: false,
 };
 
 const U_SEGS = 220;
@@ -333,6 +336,7 @@ export function useRibbonShader(
       speed: targets.speed ?? DEFAULT_TARGETS.speed,
       bgColor: targets.bgColor ?? DEFAULT_TARGETS.bgColor,
       isLight: targets.isLight ?? DEFAULT_TARGETS.isLight,
+      transparent: targets.transparent ?? DEFAULT_TARGETS.transparent,
     };
   }, [
     targets.state,
@@ -349,6 +353,7 @@ export function useRibbonShader(
     targets.speed,
     targets.bgColor,
     targets.isLight,
+    targets.transparent,
   ]);
 
   useEffect(() => {
@@ -356,7 +361,7 @@ export function useRibbonShader(
     if (!canvas) return;
 
     const gl = canvas.getContext('webgl2', {
-      alpha: false,
+      alpha: true,
       antialias: true,
       depth: true,
       stencil: false,
@@ -611,9 +616,14 @@ export function useRibbonShader(
 
       const mode = Math.max(0, Math.round(t.heroMode));
       const isChrome = mode === 1;
+      const isMobius = mode === 7;
       const isLightPass = current.isLight > 0.5;
 
-      gl.clearColor(current.bgR, current.bgG, current.bgB, 1.0);
+      if (t.transparent) {
+        gl.clearColor(0.0, 0.0, 0.0, 0.0);
+      } else {
+        gl.clearColor(current.bgR, current.bgG, current.bgB, 1.0);
+      }
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.useProgram(program);
 
@@ -634,7 +644,12 @@ export function useRibbonShader(
       gl.bindVertexArray(mesh.vao);
 
       if (isLightPass) {
-        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.blendFuncSeparate(
+          gl.SRC_ALPHA,
+          gl.ONE_MINUS_SRC_ALPHA,
+          gl.ONE,
+          gl.ONE_MINUS_SRC_ALPHA,
+        );
       } else {
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       }
@@ -645,6 +660,13 @@ export function useRibbonShader(
         gl.depthMask(true);
         gl.enable(gl.CULL_FACE);
         gl.cullFace(gl.BACK);
+        if (uniforms.uPass) gl.uniform1f(uniforms.uPass, 1.0);
+        gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_INT, 0);
+      } else if (isMobius) {
+        // Non-orientable Mobius strip: disable face culling & shade double-sided gracefully
+        gl.disable(gl.DEPTH_TEST);
+        gl.depthMask(false);
+        gl.disable(gl.CULL_FACE);
         if (uniforms.uPass) gl.uniform1f(uniforms.uPass, 1.0);
         gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_INT, 0);
       } else {

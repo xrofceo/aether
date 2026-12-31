@@ -2,6 +2,7 @@ pub mod commands;
 pub mod elevation;
 pub mod sidecar;
 pub mod sysproxy;
+pub mod system_features;
 pub mod tray;
 pub mod updater;
 
@@ -85,9 +86,15 @@ pub fn run() {
                 }
             });
 
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
+            if !system_features::should_start_minimized() {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                }
             }
+
+            // Detect OS sleep/resume transitions and listen for global hotkeys.
+            system_features::spawn_sleep_resume_detector(app.handle().clone());
+            system_features::spawn_global_hotkeys(app.handle().clone());
 
             // Start Headless Throne sidecar and streaming tasks off the main thread.
             let app_handle = app.handle().clone();
@@ -118,6 +125,15 @@ pub fn run() {
             commands::get_sidecar_status,
             commands::is_elevated,
             commands::relaunch_as_admin,
+            system_features::get_autostart,
+            system_features::set_autostart,
+            system_features::get_current_wifi_ssid,
+            system_features::list_running_apps,
+            system_features::check_ip_diagnostics,
+            system_features::run_quick_speedtest,
+            system_features::fetch_subscription_info,
+            system_features::set_window_backdrop,
+            tray::update_tray_state,
             commands::throne_get_status,
             commands::throne_connect,
             commands::throne_disconnect,

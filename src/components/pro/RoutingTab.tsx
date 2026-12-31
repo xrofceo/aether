@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { GripVertical, Search } from 'lucide-react';
 import { useAether } from '../../state/AetherContext';
+import { useI18n } from '../../i18n';
+import { matchRouteQuery } from '../../lib/routeMatcher';
+import { listRunningApps, type RunningAppDto } from '../../lib/windowBridge';
 import { AETHER_EASE_VELVET, TAB_HAIRLINE_TRANSITION } from '../../motion/presets';
 import { HairlineToggle } from './SettingsTab';
 
-type RoutingSubView = 'editor' | 'rules' | 'connections';
+type RoutingSubView = 'editor' | 'rules' | 'apps' | 'connections';
 type SimpleBucket = 'direct' | 'proxy' | 'block';
 
 const RU_BYPASS_LINES = [
@@ -19,6 +23,44 @@ const RU_BYPASS_LINES = [
 ];
 
 const RU_BLOCKED_PROXY_LINES = ['ruleset:geosite-ru-blocked'];
+
+const SOCIAL_AI_PROXY_LINES = [
+  'suffix:youtube.com',
+  'suffix:googlevideo.com',
+  'suffix:youtu.be',
+  'suffix:discord.com',
+  'suffix:discordapp.com',
+  'suffix:discord.gg',
+  'suffix:chatgpt.com',
+  'suffix:openai.com',
+  'suffix:oaistatic.com',
+  'suffix:claude.ai',
+  'suffix:gemini.google.com',
+];
+
+const BANKS_GOS_DIRECT_LINES = [
+  'suffix:gosuslugi.ru',
+  'suffix:sberbank.ru',
+  'suffix:tbank.ru',
+  'suffix:tinkoff.ru',
+  'suffix:vtb.ru',
+  'suffix:alfabank.ru',
+  'suffix:ozon.ru',
+  'suffix:wildberries.ru',
+  'suffix:yandex.ru',
+  'suffix:ya.ru',
+  'suffix:vk.com',
+  'suffix:avito.ru',
+];
+
+const GAMES_LOW_PING_DIRECT_LINES = [
+  'suffix:steampowered.com',
+  'suffix:steamcommunity.com',
+  'suffix:steamserver.net',
+  'suffix:epicgames.com',
+  'suffix:battle.net',
+  'suffix:faceit.com',
+];
 
 const LAN_DIRECT_LINES = [
   'ip:127.0.0.0/8',
@@ -98,6 +140,7 @@ export function RoutingTab() {
     updateGeoAssets,
     closeConnection,
   } = useAether();
+  const { t } = useI18n();
   const prefersReducedMotion = Boolean(useReducedMotion());
 
   const [subView, setSubView] = useState<RoutingSubView>('editor');
@@ -110,6 +153,12 @@ export function RoutingTab() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveOk, setSaveOk] = useState<string | null>(null);
+
+  const [checkQuery, setCheckQuery] = useState('');
+  const [runningApps, setRunningApps] = useState<RunningAppDto[]>([]);
+  const [loadingApps, setLoadingApps] = useState(false);
+  const [dragRuleIdx, setDragRuleIdx] = useState<number | null>(null);
+  const [ruleOrder, setRuleOrder] = useState<string[]>([]);
 
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
@@ -149,8 +198,86 @@ export function RoutingTab() {
   const ruPresetActive =
     hasAllLines(draftDirect, ['suffix:ru', 'suffix:рф', 'ruleset:geoip-ru']) &&
     hasAllLines(draftProxy, RU_BLOCKED_PROXY_LINES);
+  const socialAiActive = hasAllLines(draftProxy, ['suffix:youtube.com', 'suffix:discord.com', 'suffix:chatgpt.com']);
+  const banksActive = hasAllLines(draftDirect, ['suffix:gosuslugi.ru', 'suffix:sberbank.ru']);
+  const gamesActive = hasAllLines(draftDirect, ['suffix:steampowered.com', 'suffix:epicgames.com']);
   const lanPresetActive = hasAllLines(draftDirect, ['ip:192.168.0.0/16', 'ip:10.0.0.0/8']);
   const adsPresetActive = hasAllLines(draftBlock, ADS_BLOCK_LINES);
+
+  const checkResult = useMemo(() => {
+    if (!checkQuery.trim()) return null;
+    const previewRoute = activeRoute
+      ? {
+          ...activeRoute,
+          defaultOutbound: draftDefaultOut,
+          simple: {
+            direct: draftDirect,
+            proxy: draftProxy,
+            block: draftBlock,
+            warpBypass: activeRoute.simple?.warpBypass ?? '',
+          },
+        }
+      : null;
+    return matchRouteQuery(checkQuery, previewRoute);
+  }, [activeRoute, checkQuery, draftBlock, draftDefaultOut, draftDirect, draftProxy]);
+
+  useEffect(() => {
+    if (!activeRoute) return;
+    setRuleOrder(activeRoute.rules.map((r) => r.id));
+  }, [activeRoute?.id, activeRoute?.rules.length]);
+
+  useEffect(() => {
+    if (subView !== 'apps') return;
+    let active = true;
+    setLoadingApps(true);
+    void listRunningApps()
+      .then((apps) => {
+        if (active) setRunningApps(apps);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingApps(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [subView]);
+
+  const orderedRules = useMemo(() => {
+    if (!activeRoute) return [];
+    if (!ruleOrder.length) return activeRoute.rules;
+    const map = new Map(activeRoute.rules.map((r) => [r.id, r]));
+    const out = ruleOrder.map((id) => map.get(id)).filter((r): r is NonNullable<typeof r> => Boolean(r));
+    for (const r of activeRoute.rules) {
+      if (!ruleOrder.includes(r.id)) out.push(r);
+    }
+    return out;
+  }, [activeRoute, ruleOrder]);
+
+  const setAppRule = (exe: string, target: SimpleBucket) => {
+    const line = `process:${exe}`;
+    const strip = (txt: string) =>
+      txt
+        .split(/\r?\n/)
+        .filter((l) => l.trim().toLowerCase() !== line.toLowerCase())
+        .join('\n');
+    const nextDirect = target === 'direct' ? mergeLines(strip(draftDirect), [line]) : strip(draftDirect);
+    const nextProxy = target === 'proxy' ? mergeLines(strip(draftProxy), [line]) : strip(draftProxy);
+    const nextBlock = target === 'block' ? mergeLines(strip(draftBlock), [line]) : strip(draftBlock);
+    setDraftDirect(nextDirect);
+    setDraftProxy(nextProxy);
+    setDraftBlock(nextBlock);
+    setDirty(true);
+    void persistSimple(nextDirect, nextProxy, nextBlock, draftDefaultOut, `${exe} → ${target.toUpperCase()}`);
+  };
+
+  const getAppBucket = (exe: string): SimpleBucket | null => {
+    const line = `process:${exe.toLowerCase()}`;
+    if (draftDirect.toLowerCase().split(/\r?\n/).some((l) => l.trim() === line)) return 'direct';
+    if (draftProxy.toLowerCase().split(/\r?\n/).some((l) => l.trim() === line)) return 'proxy';
+    if (draftBlock.toLowerCase().split(/\r?\n/).some((l) => l.trim() === line)) return 'block';
+    return null;
+  };
 
   const persistSimple = async (
     nextDirect: string,
@@ -197,6 +324,30 @@ export function RoutingTab() {
       -1,
       'RU без VPN applied (+ blocked .ru via VPN).',
     );
+  };
+
+  const handleApplySocialAiPreset = () => {
+    const nextProxy = mergeLines(draftProxy, SOCIAL_AI_PROXY_LINES);
+    setDraftProxy(nextProxy);
+    setBucket('proxy');
+    setDirty(true);
+    void persistSimple(draftDirect, nextProxy, draftBlock, draftDefaultOut, 'YT + Discord + AI applied.');
+  };
+
+  const handleApplyBanksPreset = () => {
+    const nextDirect = mergeLines(draftDirect, BANKS_GOS_DIRECT_LINES);
+    setDraftDirect(nextDirect);
+    setBucket('direct');
+    setDirty(true);
+    void persistSimple(nextDirect, draftProxy, draftBlock, draftDefaultOut, 'Banks & Gosuslugi direct applied.');
+  };
+
+  const handleApplyGamesPreset = () => {
+    const nextDirect = mergeLines(draftDirect, GAMES_LOW_PING_DIRECT_LINES);
+    setDraftDirect(nextDirect);
+    setBucket('direct');
+    setDirty(true);
+    void persistSimple(nextDirect, draftProxy, draftBlock, draftDefaultOut, 'Gaming direct preset applied.');
   };
 
   const handleApplyLanPreset = () => {
@@ -261,9 +412,10 @@ export function RoutingTab() {
       <div className="flex items-center gap-6 pb-3 mb-3 border-b border-white/[0.04] shrink-0">
         {(
           [
-            { id: 'editor', label: 'Simple Rules' },
-            { id: 'rules', label: 'All Rules' },
-            { id: 'connections', label: `Connections (${connections.length})` },
+            { id: 'editor', label: t.routing.simpleRules },
+            { id: 'rules', label: t.routing.allRules },
+            { id: 'apps', label: t.routing.apps },
+            { id: 'connections', label: `${t.routing.connections} (${connections.length})` },
           ] as const
         ).map((item) => {
           const isActive = subView === item.id;
@@ -402,6 +554,42 @@ export function RoutingTab() {
             <button
               type="button"
               disabled={!activeRoute || saving}
+              onClick={handleApplySocialAiPreset}
+              className={`h-[26px] px-2.5 rounded-[7px] border text-[11.5px] transition-colors disabled:opacity-45 ${
+                socialAiActive
+                  ? 'border-white/[0.22] bg-white/[0.06] text-[#F4F4F6]'
+                  : 'border-white/[0.08] bg-white/[0.02] text-[#A4A4B0] hover:border-white/[0.18] hover:text-[#F4F4F6]'
+              }`}
+            >
+              {socialAiActive ? 'YT + AI ✓' : '+ YT + AI'}
+            </button>
+            <button
+              type="button"
+              disabled={!activeRoute || saving}
+              onClick={handleApplyBanksPreset}
+              className={`h-[26px] px-2.5 rounded-[7px] border text-[11.5px] transition-colors disabled:opacity-45 ${
+                banksActive
+                  ? 'border-white/[0.22] bg-white/[0.06] text-[#F4F4F6]'
+                  : 'border-white/[0.08] bg-white/[0.02] text-[#A4A4B0] hover:border-white/[0.18] hover:text-[#F4F4F6]'
+              }`}
+            >
+              {banksActive ? 'Банки ✓' : '+ Банки'}
+            </button>
+            <button
+              type="button"
+              disabled={!activeRoute || saving}
+              onClick={handleApplyGamesPreset}
+              className={`h-[26px] px-2.5 rounded-[7px] border text-[11.5px] transition-colors disabled:opacity-45 ${
+                gamesActive
+                  ? 'border-white/[0.22] bg-white/[0.06] text-[#F4F4F6]'
+                  : 'border-white/[0.08] bg-white/[0.02] text-[#A4A4B0] hover:border-white/[0.18] hover:text-[#F4F4F6]'
+              }`}
+            >
+              {gamesActive ? 'Игры ✓' : '+ Игры'}
+            </button>
+            <button
+              type="button"
+              disabled={!activeRoute || saving}
               onClick={handleApplyLanPreset}
               className={`h-[26px] px-2.5 rounded-[7px] border text-[11.5px] transition-colors disabled:opacity-45 ${
                 lanPresetActive
@@ -458,6 +646,40 @@ export function RoutingTab() {
               </button>
             </span>
           </div>
+
+          {/* Inline Route Tester: "Where will this site go?" */}
+          <div className="mb-3 flex items-center gap-2.5 border-b border-[var(--border-hairline)] pb-2 shrink-0">
+            <Search className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" strokeWidth={1.5} />
+            <input
+              type="text"
+              value={checkQuery}
+              onChange={(e) => setCheckQuery(e.target.value)}
+              placeholder={`${t.routing.checkRoute}: myip.ru, youtube.com, 192.168.1.1`}
+              aria-label="Check route destination"
+              className="flex-1 min-w-0 bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-dim)] focus:outline-none focus-visible:shadow-none"
+            />
+            {checkResult && (
+              <span
+                className="shrink-0 text-[10.5px] uppercase tracking-[0.07em] font-medium"
+                style={{
+                  color:
+                    checkResult.action === 'block'
+                      ? '#C06C6C'
+                      : checkResult.action === 'proxy'
+                        ? 'var(--accent-color)'
+                        : '#4EA885',
+                }}
+                title={`${checkResult.matchedRule} — ${checkResult.reason}`}
+              >
+                {checkResult.action} · {checkResult.matchedRule}
+              </span>
+            )}
+          </div>
+          {checkResult && (
+            <p className="text-[10.5px] text-[var(--text-muted)] mb-2 -mt-1.5 leading-[1.35] shrink-0">
+              {checkResult.reason}
+            </p>
+          )}
 
           {/* Simple Bucket Switcher */}
           <div className="flex items-center gap-5 mb-2 shrink-0">
@@ -581,9 +803,9 @@ export function RoutingTab() {
 
       {subView === 'rules' && (
         <div className="flex flex-col flex-1">
-          {activeRoute && activeRoute.rules.length > 0 ? (
+          {orderedRules.length > 0 ? (
             <div className="flex flex-col">
-              {activeRoute.rules.map((rule) => {
+              {orderedRules.map((rule, idx) => {
                 const actionColor =
                   rule.action === 'block'
                     ? 'text-[#C06C6C]/85'
@@ -594,9 +816,26 @@ export function RoutingTab() {
                 return (
                   <div
                     key={rule.id}
-                    className="h-[44px] flex items-center gap-4 border-b border-white/[0.04]"
+                    draggable
+                    onDragStart={() => setDragRuleIdx(idx)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={() => {
+                      if (dragRuleIdx === null || dragRuleIdx === idx) {
+                        setDragRuleIdx(null);
+                        return;
+                      }
+                      const next = orderedRules.map((r) => r.id);
+                      const [moved] = next.splice(dragRuleIdx, 1);
+                      next.splice(idx, 0, moved);
+                      setRuleOrder(next);
+                      setDragRuleIdx(null);
+                    }}
+                    className={`h-[44px] flex items-center gap-3 border-b border-white/[0.04] cursor-grab active:cursor-grabbing ${
+                      dragRuleIdx === idx ? 'opacity-50' : ''
+                    }`}
                   >
-                    <span className="w-[64px] shrink-0 text-[10px] font-medium tracking-[0.09em] text-[#666670] uppercase">
+                    <GripVertical className="h-3.5 w-3.5 text-[var(--text-dim)] shrink-0" strokeWidth={1.5} />
+                    <span className="w-[60px] shrink-0 text-[10px] font-medium tracking-[0.09em] text-[#666670] uppercase">
                       {rule.matchType}
                     </span>
                     <span
@@ -619,7 +858,7 @@ export function RoutingTab() {
                       checked={rule.enabled}
                       label={`Toggle rule ${rule.name}`}
                       onChange={() =>
-                        void toggleRouteRule(activeRoute.id, rule.id)
+                        void toggleRouteRule(activeRoute!.id, rule.id)
                       }
                     />
                   </div>
@@ -631,6 +870,57 @@ export function RoutingTab() {
               <p className="text-[12.5px] text-[#6E6E78]">
                 No rules in this profile yet.
               </p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {subView === 'apps' && (
+        <div className="flex flex-col flex-1">
+          {loadingApps ? (
+            <div className="py-12 text-center text-[12px] text-[var(--text-muted)]">
+              Loading apps...
+            </div>
+          ) : runningApps.length === 0 ? (
+            <div className="py-12 text-center text-[12px] text-[var(--text-muted)]">
+              No windowed apps detected.
+            </div>
+          ) : (
+            <div className="flex flex-col">
+              {runningApps.map((app) => {
+                const current = getAppBucket(app.exe);
+                return (
+                  <div
+                    key={app.path}
+                    className="h-[44px] flex items-center justify-between gap-3 border-b border-[var(--border-hairline)]"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[12.5px] text-[var(--text-primary)] truncate">
+                        {app.name}
+                      </div>
+                      <div className="text-[10.5px] font-mono text-[var(--text-muted)] truncate">
+                        {app.exe}
+                      </div>
+                    </div>
+                    <div className="inline-flex rounded-[7px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] p-0.5 shrink-0">
+                      {(['proxy', 'direct', 'block'] as const).map((b) => (
+                        <button
+                          key={b}
+                          type="button"
+                          onClick={() => setAppRule(app.exe, b)}
+                          className={`h-[22px] px-2 rounded-[5px] text-[10px] uppercase tracking-[0.05em] transition-colors ${
+                            current === b
+                              ? 'bg-[var(--surface-glass-active)] text-[var(--text-primary)]'
+                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {b}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

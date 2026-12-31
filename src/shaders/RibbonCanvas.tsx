@@ -34,6 +34,8 @@ function RibbonShaderSurface({
     [effectiveBgHex],
   );
 
+  const isTransparent = settings.backdrop !== 'none';
+
   const { isFallback } = useRibbonShader(canvasRef, {
     state,
     trafficIntensity,
@@ -47,6 +49,7 @@ function RibbonShaderSurface({
     speed: settings.ribbonSpeed,
     bgColor,
     isLight: isLightTheme,
+    transparent: isTransparent,
   });
 
   if (isFallback) {
@@ -57,7 +60,7 @@ function RibbonShaderSurface({
     return (
       <div
         aria-hidden="true"
-        className={`pointer-events-none absolute inset-0 overflow-hidden bg-[var(--bg-canvas)] ${className}`}
+        className={`pointer-events-none absolute inset-0 overflow-hidden ${isTransparent ? '' : 'bg-[var(--bg-canvas)]'} ${className}`}
       >
         <svg
           viewBox="0 0 380 580"
