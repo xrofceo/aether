@@ -10,11 +10,18 @@ android {
         applicationId = "app.aether.vpn"
         minSdk = 26
         targetSdk = 34
-        versionCode = 400
+        versionCode = 401
         versionName = "0.4.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            enableV1Signing = true
+            enableV2Signing = true
         }
     }
 
