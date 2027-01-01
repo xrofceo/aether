@@ -11,11 +11,11 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWCP_ROUND};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
     CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse,
     EnumFontFamiliesExW, FillRect, GetTextExtentPoint32W, InvalidateRect, RoundRect,
-    SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
+    SelectObject, SetBkMode, SetTextColor,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
     DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
     FF_SWISS, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, HPEN,
     LOGFONTW, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_NULL, PS_SOLID, SRCCOPY, TEXTMETRICW,
@@ -37,12 +37,13 @@ use windows_sys::Win32::UI::Shell::{
     NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
-    GetMessageW, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
+    GetMessageW, IsWindowVisible, KillTimer, LoadCursorW, LoadImageW, PostMessageW, PostQuitMessage,
     RegisterClassExW, SendMessageW, SetForegroundWindow, SetTimer, ShowWindow,
     SystemParametersInfoW, TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HICON,
-    HTCAPTION, ICONINFO, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, MF_GRAYED, MF_SEPARATOR,
+    HTCAPTION, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IMAGE_ICON, LR_DEFAULTCOLOR,
+    MF_GRAYED, MF_SEPARATOR,
     MF_STRING, MSG, SPI_GETWORKAREA, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN,
     TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
     WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
@@ -329,101 +330,23 @@ fn make_font(family: &str, height_px: i32, weight: i32) -> OwnedFont {
     )) }
 }
 
-fn make_tray_icon(connected: bool) -> OwnedIcon {
-    const SIZE: i32 = 32;
-    let mut bmi: BITMAPINFO = unsafe { zeroed() };
-    bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-    bmi.bmiHeader.biWidth = SIZE;
-    bmi.bmiHeader.biHeight = -SIZE;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-
-    let mut bits_ptr: *mut c_void = null_mut();
-    let hbm_color = unsafe {
-        CreateDIBSection(null_mut(), &bmi, DIB_RGB_COLORS, &mut bits_ptr, null_mut(), 0)
-    };
-    if hbm_color.is_null() || bits_ptr.is_null() {
-        if !hbm_color.is_null() {
-            unsafe { DeleteObject(hbm_color) };
-        }
-        return OwnedIcon(null_mut());
+fn load_embedded_icon(size: i32) -> OwnedIcon {
+    unsafe {
+        let hinst = GetModuleHandleW(null());
+        let handle = LoadImageW(
+            hinst,
+            1usize as *const u16,
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        );
+        OwnedIcon(handle as HICON)
     }
-    let _color_guard = OwnedBitmap(hbm_color);
+}
 
-    let pixels =
-        unsafe { std::slice::from_raw_parts_mut(bits_ptr as *mut u32, (SIZE * SIZE) as usize) };
-
-    let accent_rgb: (f32, f32, f32) = if connected {
-        (78.0, 168.0, 133.0)
-    } else {
-        (160.0, 160.0, 174.0)
-    };
-
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let fx = (x as f32 + 0.5) - 16.0;
-            let fy = (y as f32 + 0.5) - 16.0;
-            let dist = (fx * fx + fy * fy).sqrt();
-
-            // Outer obsidian circle with smooth alpha edge
-            let circle_a = (15.5 - dist).clamp(0.0, 1.0);
-            if circle_a <= 0.0 {
-                pixels[(y * SIZE + x) as usize] = 0;
-                continue;
-            }
-
-            let mut r = 10.0_f32;
-            let mut g = 10.0_f32;
-            let mut b = 14.0_f32;
-
-            // Subtle rim ring
-            let ring = (1.0 - (dist - 13.6).abs()).clamp(0.0, 1.0);
-            let ring_mix = ring * if connected { 0.85 } else { 0.45 };
-            r = r * (1.0 - ring_mix) + accent_rgb.0 * ring_mix;
-            g = g * (1.0 - ring_mix) + accent_rgb.1 * ring_mix;
-            b = b * (1.0 - ring_mix) + accent_rgb.2 * ring_mix;
-
-            // Center minimal diamond glyph
-            let manhattan = fx.abs() + fy.abs();
-            let diamond_a = (8.0 - manhattan).clamp(0.0, 1.0)
-                * ((manhattan - 4.2).clamp(0.0, 1.0));
-            let core_dot = (3.0 - dist).clamp(0.0, 1.0);
-            let glyph_mix = diamond_a.max(core_dot);
-
-            r = r * (1.0 - glyph_mix) + accent_rgb.0 * glyph_mix;
-            g = g * (1.0 - glyph_mix) + accent_rgb.1 * glyph_mix;
-            b = b * (1.0 - glyph_mix) + accent_rgb.2 * glyph_mix;
-
-            let a = (circle_a * 255.0).round() as u32;
-            // Premultiplied BGRA
-            let pr = ((r * circle_a).round() as u32).min(255);
-            let pg = ((g * circle_a).round() as u32).min(255);
-            let pb = ((b * circle_a).round() as u32).min(255);
-            pixels[(y * SIZE + x) as usize] = (a << 24) | (pr << 16) | (pg << 8) | pb;
-        }
-    }
-
-    let mask_bits = [0u8; (SIZE * SIZE / 8) as usize];
-    let hbm_mask = unsafe {
-        windows_sys::Win32::Graphics::Gdi::CreateBitmap(
-            SIZE,
-            SIZE,
-            1,
-            1,
-            mask_bits.as_ptr() as *const c_void,
-        )
-    };
-    let _mask_guard = OwnedBitmap(hbm_mask);
-
-    let info = ICONINFO {
-        fIcon: 1,
-        xHotspot: 0,
-        yHotspot: 0,
-        hbmMask: hbm_mask,
-        hbmColor: hbm_color,
-    };
-    unsafe { OwnedIcon(CreateIconIndirect(&info)) }
+fn make_tray_icon(_connected: bool) -> OwnedIcon {
+    load_embedded_icon(32)
 }
 
 // ============================================================================

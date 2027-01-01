@@ -759,6 +759,14 @@ fn map_status(
         .map(|p| (p.traffic_up.max(0) as u64, p.traffic_down.max(0) as u64))
         .unwrap_or((0, 0));
 
+    // Keep TUN and System Proxy strictly mutually exclusive to prevent double-proxying
+    // and divergent routing decisions between mixed-in and tun-in.
+    if core.tun && sysproxy.is_enabled() {
+        let _ = sysproxy.disable();
+        tracker.set_last_sysproxy_enabled(false);
+        tracker.set_auto_sysproxy_on_connect(false);
+    }
+
     ThroneStatusDto {
         connection_state: connection_state.to_string(),
         active_profile_id: core
@@ -1089,12 +1097,17 @@ pub fn is_elevated() -> bool {
 }
 
 #[tauri::command]
-pub fn relaunch_as_admin(
+pub async fn relaunch_as_admin(
     app: AppHandle,
+    sidecar: State<'_, SidecarManager>,
     sysproxy: State<'_, SysProxyManager>,
+    tracker: State<'_, RuntimeTracker>,
 ) -> Result<(), String> {
+    // Launch the elevated copy FIRST (if user cancels UAC, current app stays alive cleanly!).
     elevation::relaunch_as_admin()?;
+    tracker.cancel_streams();
     let _ = sysproxy.disable();
+    sidecar.shutdown().await;
     app.exit(0);
     Ok(())
 }
@@ -1141,7 +1154,15 @@ pub async fn throne_connect(
 
     // When connected without TUN, automatically activate native Windows System Proxy
     // so browser & OS traffic immediately routes through the VPN tunnel instead of staying DIRECT.
-    if status.state == "running" && !status.tun && tracker.auto_sysproxy_on_connect() {
+    // When TUN IS enabled, ensure any stale Windows System Proxy is cleared so traffic
+    // is never double-routed through both mixed-in and tun-in.
+    if status.tun {
+        if sysproxy.is_enabled() {
+            let _ = sysproxy.disable();
+        }
+        tracker.set_last_sysproxy_enabled(false);
+        tracker.set_auto_sysproxy_on_connect(false);
+    } else if status.state == "running" && tracker.auto_sysproxy_on_connect() {
         if let Err(err) = sysproxy.enable(inbound_port) {
             eprintln!("[Aether] Failed to auto-enable Windows system proxy on port {inbound_port}: {err}");
         } else {
@@ -1182,10 +1203,21 @@ pub async fn throne_set_modes(
 ) -> Result<ThroneModesDto, String> {
     let client = require_client(&sidecar)?;
 
+    let mut tun_override: Option<bool> = None;
+
     // Intercept systemProxyEnabled locally — NEVER send system_proxy: true to headless Throne!
     if let Some(enable_proxy) = modes.system_proxy_enabled {
         tracker.set_auto_sysproxy_on_connect(enable_proxy);
         if enable_proxy {
+            // If user explicitly switches to System Proxy while TUN is active, turn TUN off
+            // so traffic never hits both tun-in and mixed-in simultaneously.
+            if modes.tun_enabled.is_none() {
+                if let Ok(status) = client.get_status().await {
+                    if status.tun {
+                        tun_override = Some(false);
+                    }
+                }
+            }
             let mut port = tracker.inbound_port();
             if let Ok(status) = client.get_status().await {
                 if let Some(inbound) = status.inbound {
@@ -1214,7 +1246,7 @@ pub async fn throne_set_modes(
         tracker.set_allow_lan(allow_lan);
     }
 
-    let tun_enabled = if let Some(tun) = modes.tun_enabled {
+    let tun_enabled = if let Some(tun) = modes.tun_enabled.or(tun_override) {
         let status = client
             .set_modes(Some(tun), None, true, 30)
             .await

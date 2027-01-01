@@ -398,6 +398,9 @@ impl AetherEngine {
                 let mut port = get_inbound_port(&inner);
                 if let Ok(client) = inner.sidecar.client() {
                     if let Ok(status) = client.get_status().await {
+                        if status.tun {
+                            let _ = client.set_modes(Some(false), None, true, 30).await;
+                        }
                         if let Some(ib) = status.inbound {
                             if ib.port > 0 {
                                 port = ib.port;
@@ -1016,6 +1019,12 @@ fn apply_status(inner: &EngineInner, status: &ThroneStatus) {
     } else {
         0
     };
+    if status.tun && inner.sysproxy.is_enabled() {
+        let _ = inner.sysproxy.disable();
+        inner
+            .auto_sysproxy_on_connect
+            .store(false, Ordering::SeqCst);
+    }
     let sysproxy_enabled = inner.sysproxy.is_enabled();
 
     update_snapshot(inner, |s| {

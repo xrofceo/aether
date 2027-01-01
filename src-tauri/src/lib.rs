@@ -41,10 +41,17 @@ fn extract_deep_link(args: &[String]) -> Option<String> {
 pub fn run() {
     sysproxy::install_panic_cleanup_hook();
 
+    let is_elevated_relaunch = std::env::args().any(|a| a == "--elevated-relaunch");
+    if is_elevated_relaunch {
+        // Wait briefly for the previous non-elevated instance to release the single-instance
+        // lock and shut down the Headless Throne sidecar cleanly.
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+    }
+
     let mut builder = tauri::Builder::default();
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
+    if !is_elevated_relaunch {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(uri) = extract_deep_link(&argv) {
                 let _ = app.emit(DEEP_LINK_EVENT, uri);

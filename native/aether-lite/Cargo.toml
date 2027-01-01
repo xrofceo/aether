@@ -11,3 +11,6 @@ windows-sys = { workspace = true, features = [
   "Win32_System_Memory",
   "Win32_UI_HiDpi",
 ] }
+
+[build-dependencies]
+winresource = "0.1"

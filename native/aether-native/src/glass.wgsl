@@ -105,7 +105,7 @@ fn eval_spine(
     time: f32,
     state_amp: f32,
     traffic: f32,
-    ptr: vec2<f32>,
+    pointer: vec2<f32>,
 ) -> vec3<f32> {
     // Mode 3: 3D Blown-Glass Trefoil Knot
     if (abs(mode - 3.0) < 0.5) {
@@ -116,8 +116,8 @@ fn eval_spine(
             -sin(3.0 * t),
         ) * 0.145;
         let breathe = 1.0 + 0.024 * sin(time * 0.7) + 0.018 * traffic * sin(time * 1.5);
-        let m = rot_y(sin(time * 0.24) * 0.34 + ptr.x * 0.40)
-            * rot_x(0.18 + cos(time * 0.19) * 0.16 - ptr.y * 0.32)
+        let m = rot_y(sin(time * 0.24) * 0.34 + pointer.x * 0.40)
+            * rot_x(0.18 + cos(time * 0.19) * 0.16 - pointer.y * 0.32)
             * rot_z(time * 0.09);
         return m * (k * breathe) + vec3<f32>(0.0, 0.34, 0.0);
     }
@@ -138,7 +138,7 @@ fn eval_spine(
             part < 0.5,
         );
         let az = select(select(0.18 + time * 0.10, -0.52, part < 1.5), 0.35, part < 0.5);
-        let m = rot_y(ay + ptr.x * 0.30) * rot_x(ax - ptr.y * 0.24) * rot_z(az);
+        let m = rot_y(ay + pointer.x * 0.30) * rot_x(ax - pointer.y * 0.24) * rot_z(az);
         return m * ring + vec3<f32>(0.0, 0.33, 0.0);
     }
 
@@ -148,10 +148,10 @@ fn eval_spine(
         let y = 0.32
             + 0.15 * sin(u_param * PI * 2.0 - time * 0.48)
             + 0.05 * cos(u_param * PI * 4.0 + time * 0.32) * state_amp
-            + ptr.y * 0.045 * sin(u_param * PI);
+            + pointer.y * 0.045 * sin(u_param * PI);
         let z = 0.18 * cos(u_param * PI * 2.0 - time * 0.42)
             + 0.05 * sin(u_param * PI * 3.0 + time * 0.26);
-        x += ptr.x * 0.05;
+        x += pointer.x * 0.05;
         return vec3<f32>(x * REF_ASPECT, y, z);
     }
 
@@ -160,8 +160,8 @@ fn eval_spine(
         let t = u_param * TAU;
         let r = 0.33 + 0.014 * sin(time * 0.65) + 0.016 * traffic * sin(t * 2.0 - time * 1.4);
         let ring = vec3<f32>(cos(t) * r, sin(t) * r, 0.055 * sin(t * 2.0 + time * 0.30));
-        let m = rot_y(sin(time * 0.23) * 0.36 + ptr.x * 0.42)
-            * rot_x(0.62 + cos(time * 0.18) * 0.18 - ptr.y * 0.32)
+        let m = rot_y(sin(time * 0.23) * 0.36 + pointer.x * 0.42)
+            * rot_x(0.62 + cos(time * 0.18) * 0.18 - pointer.y * 0.32)
             * rot_z(time * 0.11);
         return m * ring + vec3<f32>(0.0, 0.34, 0.0);
     }
@@ -182,8 +182,8 @@ fn eval_spine(
                 + (part - 1.0) * 0.075,
         );
         let breathe_y = 0.020 * sin(time * 0.55 + part * 0.9);
-        let m = rot_y(sin(time * 0.19) * 0.22 + ptr.x * 0.26)
-            * rot_x(0.20 + cos(time * 0.15) * 0.12 - ptr.y * 0.20);
+        let m = rot_y(sin(time * 0.19) * 0.22 + pointer.x * 0.26)
+            * rot_x(0.20 + cos(time * 0.15) * 0.12 - pointer.y * 0.20);
         return m * arc + vec3<f32>(0.0, 0.10 + breathe_y, 0.0);
     }
 
@@ -192,16 +192,16 @@ fn eval_spine(
     let speed_boost = 1.0 + 0.18 * traffic + 0.24 * connecting_mask;
 
     let x = -1.36 + 2.72 * u_param + 0.18 * sin(u_param * PI * 2.0 + 0.35)
-        + 0.028 * sin(u_param * 2.6 - time * 0.26 * speed_boost) * state_amp + ptr.x * 0.045;
+        + 0.028 * sin(u_param * 2.6 - time * 0.26 * speed_boost) * state_amp + pointer.x * 0.045;
     var y = 0.02 + 0.96 * u_param + 0.29 * sin(u_param * PI * 2.15 - 0.12)
         + 0.036 * sin(u_param * 3.8 - time * 0.48 * speed_boost) * state_amp
-        + 0.018 * cos(u_param * 6.2 + time * 0.32) * state_amp + ptr.y * 0.040;
+        + 0.018 * cos(u_param * 6.2 + time * 0.32) * state_amp + pointer.y * 0.040;
     var z = 0.20 * sin(u_param * PI * 2.60 + 0.45)
         + 0.042 * cos(u_param * 3.4 - time * 0.38 * speed_boost) * state_amp;
 
-    let sp_to_ptr = vec2<f32>((x - ptr.x) * REF_ASPECT, y - ptr.y);
+    let sp_to_ptr = vec2<f32>((x - pointer.x) * REF_ASPECT, y - pointer.y);
     let ptr_influence = exp(-dot(sp_to_ptr, sp_to_ptr) * 3.2);
-    y += ptr_influence * 0.028 * sin(time * 1.8) * length(ptr);
+    y += ptr_influence * 0.028 * sin(time * 1.8) * length(pointer);
     z += ptr_influence * 0.065;
 
     let pw = compute_pulse_wave(vec2<f32>(x, y));
@@ -235,7 +235,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 
     let energy = clamp(u.energy, 0.0, 1.0);
     let traffic = clamp(u.traffic, 0.0, 1.0);
-    let ptr = clamp(vec2<f32>(u.pointer_x, u.pointer_y), vec2<f32>(-1.0), vec2<f32>(1.0));
+    let pointer = clamp(vec2<f32>(u.pointer_x, u.pointer_y), vec2<f32>(-1.0), vec2<f32>(1.0));
     let state_amp = mix(0.65, 1.0, energy);
     let angle = in.uv.y * TAU;
     let ca = cos(angle);
@@ -261,8 +261,8 @@ fn vs_main(in: VertexInput) -> VertexOutput {
         let local_n = normalize(vec3<f32>(s * ca / radius, s * sa / radius, c / thick));
         let local_t = normalize(vec3<f32>(-sa, ca, 0.0));
 
-        let m = rot_y(sin(u.time * 0.25) * 0.38 + ptr.x * 0.44)
-            * rot_x(0.22 + cos(u.time * 0.20) * 0.20 - ptr.y * 0.34)
+        let m = rot_y(sin(u.time * 0.25) * 0.38 + pointer.x * 0.44)
+            * rot_x(0.22 + cos(u.time * 0.20) * 0.20 - pointer.y * 0.34)
             * rot_z(sin(u.time * 0.14) * 0.12);
 
         pos = m * local + vec3<f32>(0.0, 0.34 + 0.014 * sin(u.time * 0.55), 0.0);
@@ -286,9 +286,9 @@ fn vs_main(in: VertexInput) -> VertexOutput {
             is_mobius,
         );
 
-        let c_pos = eval_spine(in.uv.x, in.part, mode, u.time, state_amp, traffic, ptr);
-        let c_prev = eval_spine(u_prev, in.part, mode, u.time, state_amp, traffic, ptr);
-        let c_next = eval_spine(u_next, in.part, mode, u.time, state_amp, traffic, ptr);
+        let c_pos = eval_spine(in.uv.x, in.part, mode, u.time, state_amp, traffic, pointer);
+        let c_prev = eval_spine(u_prev, in.part, mode, u.time, state_amp, traffic, pointer);
+        let c_next = eval_spine(u_next, in.part, mode, u.time, state_amp, traffic, pointer);
 
         let raw_fwd = c_next - c_pos;
         let raw_back = c_pos - c_prev;
@@ -348,7 +348,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
                 + in.uv.x * 4.20
                 + sin(in.uv.x * 3.1 - u.time * 0.24) * 0.38
                 + u.time * (0.08 + 0.05 * connecting_mask)
-                + ptr.x * 0.16 * sin(in.uv.x * PI)
+                + pointer.x * 0.16 * sin(in.uv.x * PI)
                 + pw * 0.28;
         }
 
@@ -497,9 +497,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         * (0.28 + 0.35 * in.curvature + select(0.0, 0.38 * traffic, is_aurora));
 
     // ── Tight wet studio specular highlights ──
-    let ptr = clamp(vec2<f32>(u.pointer_x, u.pointer_y), vec2<f32>(-1.0), vec2<f32>(1.0));
-    let l1 = normalize(vec3<f32>(-0.34 + ptr.x * 0.22, 0.84 + ptr.y * 0.16, 0.54));
-    let l2 = normalize(vec3<f32>(0.78 - ptr.x * 0.18, -0.26, 0.48));
+    let pointer = clamp(vec2<f32>(u.pointer_x, u.pointer_y), vec2<f32>(-1.0), vec2<f32>(1.0));
+    let l1 = normalize(vec3<f32>(-0.34 + pointer.x * 0.22, 0.84 + pointer.y * 0.16, 0.54));
+    let l2 = normalize(vec3<f32>(0.78 - pointer.x * 0.18, -0.26, 0.48));
     let h1 = normalize(l1 + v_vec);
     let h2 = normalize(l2 + v_vec);
 

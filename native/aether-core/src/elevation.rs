@@ -43,6 +43,7 @@ pub fn relaunch_as_admin() -> Result<(), String> {
         .map_err(|err| format!("failed to resolve current executable path: {err}"))?;
 
     let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+    let params: Vec<u16> = "--elevated-relaunch\0".encode_utf16().collect();
     let file: Vec<u16> = exe_path
         .as_os_str()
         .encode_wide()
@@ -62,7 +63,7 @@ pub fn relaunch_as_admin() -> Result<(), String> {
             std::ptr::null_mut(),
             verb.as_ptr(),
             file.as_ptr(),
-            std::ptr::null(),
+            params.as_ptr(),
             cwd_wide
                 .as_ref()
                 .map(|w| w.as_ptr())

@@ -40,52 +40,52 @@ fn state_accent_rgb(state: &str) -> (u8, u8, u8) {
     }
 }
 
-fn render_tray_icon(state: &str) -> Image<'static> {
-    const SIZE: u32 = 32;
-    let center = (SIZE as f32 - 1.0) / 2.0;
-    let (ar, ag, ab) = state_accent_rgb(state);
-    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+fn render_tray_icon(app: &AppHandle, state: &str) -> Option<Image<'static>> {
+    let base = app.default_window_icon()?;
+    let width = base.width();
+    let height = base.height();
+    let mut rgba = base.rgba().to_vec();
 
-    // Obsidian base (#0C0C10)
-    let bg = (12.0f32, 12.0f32, 16.0f32);
-    let outer_r = 14.2f32;
-    let ring_r = 9.4f32;
-    let ring_half_w = 1.55f32;
-    let dot_r = 3.2f32;
+    let state_lc = state.trim().to_ascii_lowercase();
+    if state_lc != "disconnected" && !state_lc.is_empty() && width >= 16 && height >= 16 {
+        let (ar, ag, ab) = state_accent_rgb(&state_lc);
+        let scale = width as f32 / 32.0;
+        let cx = width as f32 - 5.5 * scale;
+        let cy = height as f32 - 5.5 * scale;
+        let outer_r = 5.2 * scale;
+        let dot_r = 3.5 * scale;
 
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let dx = x as f32 - center;
-            let dy = y as f32 - center;
-            let dist = (dx * dx + dy * dy).sqrt();
+        for y in 0..height {
+            for x in 0..width {
+                let dx = x as f32 + 0.5 - cx;
+                let dy = y as f32 + 0.5 - cy;
+                let dist = (dx * dx + dy * dy).sqrt();
+                let ring_cov = (outer_r + 0.5 - dist).clamp(0.0, 1.0);
+                if ring_cov <= 0.0 {
+                    continue;
+                }
+                let dot_cov = (dot_r + 0.5 - dist).clamp(0.0, 1.0);
+                let idx = ((y * width + x) * 4) as usize;
+                let base_r = rgba[idx] as f32;
+                let base_g = rgba[idx + 1] as f32;
+                let base_b = rgba[idx + 2] as f32;
+                let base_a = rgba[idx + 3] as f32;
 
-            // Anti-aliased obsidian circle mask
-            let base_alpha = ((outer_r + 0.5 - dist).clamp(0.0, 1.0) * 255.0).round() as u8;
-            if base_alpha == 0 {
-                continue;
+                // Dark obsidian cutout ring, then crisp state dot on top of real app-icon.png
+                let r = base_r * (1.0 - ring_cov) + (6.0 * (1.0 - dot_cov) + ar as f32 * dot_cov) * ring_cov;
+                let g = base_g * (1.0 - ring_cov) + (6.0 * (1.0 - dot_cov) + ag as f32 * dot_cov) * ring_cov;
+                let b = base_b * (1.0 - ring_cov) + (8.0 * (1.0 - dot_cov) + ab as f32 * dot_cov) * ring_cov;
+                let a = base_a.max(ring_cov * 255.0);
+
+                rgba[idx] = r.clamp(0.0, 255.0).round() as u8;
+                rgba[idx + 1] = g.clamp(0.0, 255.0).round() as u8;
+                rgba[idx + 2] = b.clamp(0.0, 255.0).round() as u8;
+                rgba[idx + 3] = a.clamp(0.0, 255.0).round() as u8;
             }
-
-            // Ring & center status dot coverage
-            let ring_cov = (ring_half_w + 0.6 - (dist - ring_r).abs()).clamp(0.0, 1.0);
-            let dot_cov = (dot_r + 0.5 - dist).clamp(0.0, 1.0);
-            let accent_cov = ring_cov.max(dot_cov);
-
-            // Subtle pearl outer hairline rim for contrast on dark taskbars
-            let rim_cov = (0.75 - (dist - (outer_r - 0.6)).abs()).clamp(0.0, 1.0) * 0.28;
-
-            let r = bg.0 * (1.0 - accent_cov) + ar as f32 * accent_cov + 220.0 * rim_cov;
-            let g = bg.1 * (1.0 - accent_cov) + ag as f32 * accent_cov + 220.0 * rim_cov;
-            let b = bg.2 * (1.0 - accent_cov) + ab as f32 * accent_cov + 230.0 * rim_cov;
-
-            let idx = ((y * SIZE + x) * 4) as usize;
-            rgba[idx] = r.clamp(0.0, 255.0).round() as u8;
-            rgba[idx + 1] = g.clamp(0.0, 255.0).round() as u8;
-            rgba[idx + 2] = b.clamp(0.0, 255.0).round() as u8;
-            rgba[idx + 3] = base_alpha;
         }
     }
 
-    Image::new_owned(rgba, SIZE, SIZE)
+    Some(Image::new_owned(rgba, width, height))
 }
 
 #[tauri::command]
@@ -97,9 +97,10 @@ pub fn update_tray_state(app: AppHandle, state: String, tooltip: String) -> Resu
     tray.set_tooltip(Some(tooltip.as_str()))
         .map_err(|e| format!("Failed to update tray tooltip: {e}"))?;
 
-    let icon = render_tray_icon(&state);
-    tray.set_icon(Some(icon))
-        .map_err(|e| format!("Failed to update tray icon: {e}"))?;
+    if let Some(icon) = render_tray_icon(&app, &state) {
+        tray.set_icon(Some(icon))
+            .map_err(|e| format!("Failed to update tray icon: {e}"))?;
+    }
 
     Ok(())
 }
@@ -135,11 +136,14 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
 
-    let builder = TrayIconBuilder::with_id(TRAY_ID)
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .tooltip("Aether")
-        .icon(render_tray_icon("disconnected"))
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(false);
+    if let Some(icon) = render_tray_icon(app, "disconnected") {
+        builder = builder.icon(icon);
+    }
+    let builder = builder
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => {
                 toggle_main_window(app);

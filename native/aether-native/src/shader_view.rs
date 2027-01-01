@@ -354,6 +354,7 @@ pub struct GlassPaintCallback {
 }
 
 impl GlassPaintCallback {
+    #[allow(dead_code)]
     pub fn new(
         params: GlassUniformParams,
         target_format: wgpu::TextureFormat,
