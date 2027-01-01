@@ -451,17 +451,21 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let ndv = max(dot(n_vec, v_vec), 0.0);
     let inv_ndv = max(1.0 - ndv, 0.0);
 
-    // ── Sharp blown-glass Fresnel ──
+    // ── Sharp blown-glass Fresnel (derivative AA at silhouettes) ──
+    let ndv_fw = fwidth(ndv);
+    let edge_aa = smoothstep(0.0, max(ndv_fw * 1.9, 0.055), ndv);
     let fresnel = pow(inv_ndv, select(3.8, 3.2, is_lens));
     let sharp_fresnel = pow(inv_ndv, select(7.6, 6.8, is_lens));
 
     // ── Closed lenticular double-bevel rim edges (polar rim for Liquid Lens) ──
     let rim_coord = select(abs(cos(in.angle)), sin(in.uv.x * PI), is_lens);
+    let rim_fw = fwidth(rim_coord);
     let rim_outer = pow(max(rim_coord, 0.0), select(9.5, 11.0, is_lens));
     let rim_mid_d = (rim_coord - select(0.83, 0.88, is_lens)) * 22.0;
     let rim_inner = exp(-rim_mid_d * rim_mid_d) * select(0.56, 0.62, is_lens);
-    let rim_fine_d = (rim_coord - select(0.94, 0.96, is_lens)) * 38.0;
-    let rim_razor = exp(-rim_fine_d * rim_fine_d) * 0.92;
+    let rim_fine_w = min(max(34.0, 1.2 / max(rim_fw, 0.008)), 38.0);
+    let rim_fine_d = (rim_coord - select(0.94, 0.96, is_lens)) * rim_fine_w;
+    let rim_razor = exp(-rim_fine_d * rim_fine_d) * 0.90;
 
     // ── Crisp studio softbox reflections with optical chromatic split ──
     let r_vec = reflect(-v_vec, n_vec);
@@ -704,7 +708,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             pass_cap * (0.04 + light_rim_weight * 0.82 + light_spec_weight * 0.45) * state_lum * mask,
             0.0,
             0.82,
-        );
+        ) * edge_aa;
         let out_c = select(light_color, srgb_to_linear(light_color), u.is_srgb > 0.5);
         return vec4<f32>(out_c * light_alpha, light_alpha);
     }
@@ -712,12 +716,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Dark theme: premultiplied alpha output (converted to linear for sRGB swapchains
     // so obsidian glass stays razor-sharp instead of washing out to muddy gray).
     let dither = (hash12(in.clip_pos.xy + fract(u.time) * 37.0) - 0.5) / 255.0;
-    let premul_srgb = max(col * mask + dither * mask, vec3<f32>(0.0));
-    if (u.is_srgb > 0.5 && alpha > 0.0005) {
-        let straight = clamp(premul_srgb / alpha, vec3<f32>(0.0), vec3<f32>(1.0));
-        return vec4<f32>(srgb_to_linear(straight) * alpha, alpha);
+    let final_alpha = alpha * edge_aa;
+    let premul_srgb = max(col * mask * edge_aa + dither * mask * edge_aa, vec3<f32>(0.0));
+    if (u.is_srgb > 0.5 && final_alpha > 0.0005) {
+        let straight = clamp(premul_srgb / final_alpha, vec3<f32>(0.0), vec3<f32>(1.0));
+        return vec4<f32>(srgb_to_linear(straight) * final_alpha, final_alpha);
     }
-    return vec4<f32>(premul_srgb, alpha);
+    return vec4<f32>(premul_srgb, final_alpha);
 }
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {

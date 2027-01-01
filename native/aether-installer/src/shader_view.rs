@@ -22,8 +22,8 @@
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 
-const U_SEGS: u32 = 96;
-const V_SEGS: u32 = 18;
+const U_SEGS: u32 = 144;
+const V_SEGS: u32 = 28;
 const PART_COUNT: u32 = 3;
 
 const UNIFORM_SIZE_BYTES: usize = 96;

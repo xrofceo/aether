@@ -91,17 +91,21 @@ void main() {
   float ndv = max(dot(N, V), 0.0);
   float invNdv = max(1.0 - ndv, 0.0);
 
-  // ── Sharp blown-glass Fresnel ──
+  // ── Sharp blown-glass Fresnel (screen-space derivative AA at silhouettes) ──
+  float ndvFw = fwidth(ndv);
+  float edgeAA = smoothstep(0.0, max(ndvFw * 1.9, 0.055), ndv);
   float fresnel = pow(invNdv, isLens ? 3.2 : 3.8);
   float sharpFresnel = pow(invNdv, isLens ? 6.8 : 7.6);
 
   // ── Closed lenticular double-bevel rim edges (polar rim for Liquid Lens) ──
   float rimCoord = isLens ? sin(vUV.x * PI) : abs(cos(vAngle));
+  float rimFw = fwidth(rimCoord);
   float rimOuter = pow(max(rimCoord, 0.0), isLens ? 11.0 : 9.5);
   float rimMidD = (rimCoord - (isLens ? 0.88 : 0.83)) * 22.0;
   float rimInner = exp(-rimMidD * rimMidD) * (isLens ? 0.62 : 0.56);
-  float rimFineD = (rimCoord - (isLens ? 0.96 : 0.94)) * 38.0;
-  float rimRazor = exp(-rimFineD * rimFineD) * 0.92;
+  float rimFineW = max(34.0, 1.2 / max(rimFw, 0.008));
+  float rimFineD = (rimCoord - (isLens ? 0.96 : 0.94)) * min(rimFineW, 38.0);
+  float rimRazor = exp(-rimFineD * rimFineD) * 0.90;
 
   // ── Crisp studio softbox reflections with optical chromatic split ──
   vec3 R = reflect(-V, N);
@@ -305,13 +309,14 @@ void main() {
     float lightRimWeight = clamp(fresnel * 0.65 + rimOuter * 0.85 + rimInner * 0.38 + causticThin * 0.25 + lensRings * 0.30, 0.0, 1.0);
     float lightSpecWeight = clamp((spec1 * 1.1 + spec2 * 0.55 + dot(studioEnv, vec3(0.33)) * 0.55), 0.0, 1.0);
     vec3 lightColor = mix(slateRim, slateSpec, lightSpecWeight * 0.68);
-    float lightAlpha = clamp((isBack ? 0.22 : (isMobius ? 0.56 : 0.74)) * (0.04 + lightRimWeight * 0.82 + lightSpecWeight * 0.45) * stateLum * mask, 0.0, 0.82);
+    float lightAlpha = clamp((isBack ? 0.22 : (isMobius ? 0.56 : 0.74)) * (0.04 + lightRimWeight * 0.82 + lightSpecWeight * 0.45) * stateLum * mask, 0.0, 0.82) * edgeAA;
     fragColor = vec4(lightColor, lightAlpha);
     return;
   }
 
-  // Dark theme: premultiplied alpha output (gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+  // Dark theme: premultiplied alpha output (gl.ONE, gl.ONE_MINUS_SRC_ALPHA) with smooth silhouette AA
   float dither = (hash12(gl_FragCoord.xy + fract(uTime) * 37.0) - 0.5) / 255.0;
-  vec3 premul = max(col * mask + dither * mask, vec3(0.0));
-  fragColor = vec4(premul, alpha);
+  float finalAlpha = alpha * edgeAA;
+  vec3 premul = max(col * mask * edgeAA + dither * mask * edgeAA, vec3(0.0));
+  fragColor = vec4(premul, finalAlpha);
 }
