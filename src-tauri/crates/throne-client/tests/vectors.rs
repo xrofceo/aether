@@ -47,8 +47,7 @@ struct VectorInvalid {
 }
 
 fn load_vectors() -> VectorFile {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/throne-spec/vectors/v1.json");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/v1.json");
     let text = std::fs::read_to_string(&path).expect("read vectors/v1.json");
     serde_json::from_str(&text).expect("parse vectors/v1.json")
 }
