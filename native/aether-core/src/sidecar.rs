@@ -188,7 +188,7 @@ impl SidecarManager {
             .map_err(|_| "sidecar client lock poisoned".to_string())?
             .as_ref()
             .map(|cache| cache.client.clone())
-            .ok_or_else(|| "Throne sidecar is not running".to_string())
+            .ok_or_else(|| "VPN core is not running".to_string())
     }
 
     pub fn client_config(&self) -> Option<ClientConfig> {
@@ -220,7 +220,7 @@ impl SidecarManager {
         }
 
         let Some(bin_dir) = resolve_binaries_dir() else {
-            let msg = "Headless Throne binaries directory not found".to_string();
+            let msg = "VPN core binaries directory not found".to_string();
             self.set_status(SidecarInfo {
                 state: SidecarState::Failed,
                 pid: None,
@@ -237,7 +237,7 @@ impl SidecarManager {
         let binaries_present = binaries_look_real(&bin_dir);
         if !binaries_present {
             let msg = format!(
-                "Real Throne binaries missing or placeholders in {}",
+                "Core binaries missing or invalid in {}",
                 bin_dir.display()
             );
             self.set_status(SidecarInfo {
@@ -469,7 +469,7 @@ async fn spawn_and_wait(
 
     tokio::fs::create_dir_all(&data_dir).await.map_err(|err| {
         format!(
-            "failed to create Throne data dir {}: {err}",
+            "failed to create data dir {}: {err}",
             data_dir.display()
         )
     })?;
@@ -561,10 +561,10 @@ async fn wait_for_ready(
     while Instant::now() < deadline {
         if let Some(exit_status) = child
             .try_wait()
-            .map_err(|err| format!("failed to poll Throne.exe exit status: {err}"))?
+            .map_err(|err| format!("failed to poll core exit status: {err}"))?
         {
             return Err(format!(
-                "Throne.exe exited prematurely during startup with {exit_status}"
+                "Core exited prematurely during startup with {exit_status}"
             ));
         }
 
@@ -589,7 +589,7 @@ async fn wait_for_ready(
                 Ok(_) => return Ok((client.clone(), config.clone())),
                 Err(err) => {
                     last_err = format!(
-                        "waiting for Throne RPC readiness on 127.0.0.1:{rpc_port}: {err}"
+                        "waiting for core RPC readiness on 127.0.0.1:{rpc_port}: {err}"
                     );
                 }
             }
@@ -599,7 +599,7 @@ async fn wait_for_ready(
     }
 
     Err(format!(
-        "timed out after {}s waiting for Headless Throne RPC ({last_err})",
+        "timed out after {}s waiting for core RPC ({last_err})",
         STARTUP_TIMEOUT.as_secs()
     ))
 }

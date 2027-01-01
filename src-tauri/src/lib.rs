@@ -15,7 +15,6 @@ use tauri_plugin_deep_link::DeepLinkExt;
 const DEEP_LINK_EVENT: &str = "aether://deep-link";
 const DEEP_LINK_SCHEMES: &[&str] = &[
     "aether://",
-    "throne://",
     "vless://",
     "vmess://",
     "trojan://",

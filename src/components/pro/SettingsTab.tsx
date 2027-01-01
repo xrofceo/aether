@@ -633,7 +633,7 @@ export function SettingsTab() {
 
       <SettingRow
         title="Core Maintenance"
-        description={status?.coreVersion ?? 'throne-core'}
+        description={status?.coreVersion ?? 'Aether Core'}
         control={
           <button
             type="button"

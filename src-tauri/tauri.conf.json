@@ -33,7 +33,7 @@
   "plugins": {
     "deep-link": {
       "desktop": {
-        "schemes": ["aether", "throne", "vless", "vmess", "trojan", "ss", "hysteria2", "tuic"]
+        "schemes": ["aether", "vless", "vmess", "trojan", "ss", "hysteria2", "tuic"]
       }
     }
   },
@@ -41,8 +41,8 @@
     "active": true,
     "targets": ["nsis"],
     "publisher": "Aether",
-    "shortDescription": "Minimalist native Windows VPN client over Headless Throne",
-    "longDescription": "Aether is an ultra-minimalist, shader-driven native Windows desktop VPN client powered by Headless Throne.",
+    "shortDescription": "Minimalist native Windows VPN client",
+    "longDescription": "Aether is an ultra-minimalist, shader-driven native Windows desktop VPN client.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

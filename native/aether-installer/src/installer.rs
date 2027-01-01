@@ -157,7 +157,7 @@ impl InstallPhase {
             InstallPhase::Downloading => "Downloading...",
             InstallPhase::Verifying => "Verifying integrity...",
             InstallPhase::Extracting => "Extracting...",
-            InstallPhase::InstallingRuntime => "Installing Throne runtime...",
+            InstallPhase::InstallingRuntime => "Installing core runtime...",
             InstallPhase::CreatingShortcuts => "Creating shortcuts...",
             InstallPhase::Registering => "Finalizing...",
             InstallPhase::Removing => "Uninstalling...",
@@ -726,7 +726,7 @@ async fn ensure_throne_binaries(
             hwnd_raw,
             InstallPhase::InstallingRuntime,
             0.62,
-            "Copying local Throne runtime...",
+            "Copying local core runtime...",
             local_bin.display().to_string(),
         );
         copy_dir_recursive(&local_bin, &dest_bin)?;
@@ -747,7 +747,7 @@ async fn ensure_throne_binaries(
         progress,
         hwnd_raw,
         InstallPhase::Downloading,
-        "Downloading Throne runtime...",
+        "Downloading core runtime...",
         0.52,
         0.78,
     )
@@ -758,7 +758,7 @@ async fn ensure_throne_binaries(
         hwnd_raw,
         InstallPhase::Extracting,
         0.80,
-        "Extracting Throne runtime...",
+        "Extracting core runtime...",
         "Unpacking core binaries & rules...",
     );
 

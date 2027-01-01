@@ -61,7 +61,7 @@ function extractImportUri(raw: string): string | null {
     return trimmed;
   }
 
-  if (lower.startsWith('aether://') || lower.startsWith('throne://')) {
+  if (lower.startsWith('aether://')) {
     try {
       const parsed = new URL(trimmed);
       const param =

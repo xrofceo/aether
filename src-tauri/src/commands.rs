@@ -776,9 +776,9 @@ fn map_status(
             .or_else(|| (core.last_profile_id >= 0).then_some(core.last_profile_id)),
         active_route_profile_id: core.route.as_ref().map(|r| r.id),
         core_version: if core.version.trim().is_empty() {
-            "throne-core".to_string()
+            "Aether Core".to_string()
         } else {
-            format!("throne {}", core.version)
+            format!("Aether Core {}", core.version)
         },
         modes: ThroneModesDto {
             tun_enabled: core.tun,
