@@ -47,14 +47,21 @@ enum ViewMode {
 fn edition_visual(edition: Edition) -> (f32, [f32; 3], Color32, &'static str, &'static str) {
     match edition {
         Edition::Web => (
-            3.0, // Obsidian Knot (matches user's signature running Aether look!)
+            3.0, // Obsidian Knot (aether-tauri)
             [0.86, 0.91, 0.98],
             Color32::from_rgb(0xE8, 0xEE, 0xF5),
             "Full UX",
             "WebGL2 · Themes · Routing · QR",
         ),
+        Edition::Rust => (
+            7.0, // Mobius Glass (aether-rust)
+            [0.49, 0.83, 0.99],
+            Color32::from_rgb(0x7D, 0xD3, 0xFC),
+            "Zero WebView2",
+            "Pure Rust · OpenGL 3.3 · 9 Shaders",
+        ),
         Edition::Lite => (
-            5.0, // Glass Horizon
+            5.0, // Glass Horizon (aether-lite)
             [0.31, 0.66, 0.52],
             Color32::from_rgb(0x4E, 0xA8, 0x85),
             "~3 MB RAM",
@@ -113,7 +120,7 @@ struct InstallerApp {
     uninstall_dir: Option<PathBuf>,
     view: ViewMode,
     progress: Arc<Mutex<InstallProgress>>,
-    local_available: [bool; 2],
+    local_available: [bool; 3],
 
     // Animation state
     start_time: Instant,
@@ -122,7 +129,7 @@ struct InstallerApp {
     pulse: f32,
     smooth_tint: [f32; 3],
     smooth_accent: Color32,
-    card_anim: [f32; 2],
+    card_anim: [f32; 3],
     smooth_progress: f32,
     pointer: [f32; 2],
     last_error: String,
@@ -180,6 +187,7 @@ impl InstallerApp {
 
         let local_available = [
             detect_local_edition(Edition::Web).is_some(),
+            detect_local_edition(Edition::Rust).is_some(),
             detect_local_edition(Edition::Lite).is_some(),
         ];
 
@@ -190,7 +198,7 @@ impl InstallerApp {
             None
         };
 
-        let mut card_anim = [0.0; 2];
+        let mut card_anim = [0.0; 3];
         card_anim[selected as usize] = 1.0;
 
         let brand_icon = image::load_from_memory(include_bytes!("../../../src-tauri/icons/128x128.png"))
@@ -577,18 +585,18 @@ impl InstallerApp {
         );
         ui.add_space(5.0);
         ui.label(
-            egui::RichText::new("Both editions share the same servers, subscriptions & routing.")
+            egui::RichText::new("All three editions share the same servers, subscriptions & routing.")
                 .size(11.5)
                 .color(TEXT_MUTED),
         );
-        ui.add_space(28.0);
+        ui.add_space(16.0);
 
-        // 2 Animated Edition Cards (spacious obsidian glass layout)
+        // 3 Animated Edition Cards (aether-tauri, aether-rust, aether-lite)
         let editions = Edition::ALL;
         for (idx, ed) in editions.into_iter().enumerate() {
             let anim = self.card_anim[idx];
             let (_, _, accent, _, _) = edition_visual(ed);
-            let card_h = 92.0;
+            let card_h = 72.0;
             let (rect, resp) = ui.allocate_exact_size(
                 Vec2::new(ui.available_width(), card_h),
                 Sense::click(),

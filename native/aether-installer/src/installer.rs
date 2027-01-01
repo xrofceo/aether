@@ -35,29 +35,33 @@ const USER_AGENT: &str = "Aether-Installer/0.3.2";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edition {
     Web,
+    Rust,
     Lite,
 }
 
 impl Edition {
-    pub const ALL: [Edition; 2] = [Edition::Web, Edition::Lite];
+    pub const ALL: [Edition; 3] = [Edition::Web, Edition::Rust, Edition::Lite];
 
     pub fn id(self) -> &'static str {
         match self {
-            Edition::Web => "web",
+            Edition::Web => "tauri",
+            Edition::Rust => "rust",
             Edition::Lite => "lite",
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Edition::Web => "Aether",
-            Edition::Lite => "Aether Lite",
+            Edition::Web => "aether-tauri",
+            Edition::Rust => "aether-rust",
+            Edition::Lite => "aether-lite",
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Edition::Web => "Full glass shaders, themes, routing, QR, speedtest & auto-updates.",
+            Edition::Web => "Full WebGL2 glass shaders, themes, routing, QR, speedtest & auto-updates.",
+            Edition::Rust => "Pure Rust + OpenGL 3.3 Core. Zero WebView2, ~2.4x less RAM, all 9 shaders.",
             Edition::Lite => "Pure Win32. Instant launch, ~3 MB RAM, 0% GPU.",
         }
     }
@@ -65,6 +69,7 @@ impl Edition {
     pub fn badge(self) -> &'static str {
         match self {
             Edition::Web => "Recommended · Full UX",
+            Edition::Rust => "7.6 MB · Zero WebView2",
             Edition::Lite => "1.76 MB · ~3 MB RAM",
         }
     }
@@ -72,18 +77,20 @@ impl Edition {
     pub fn exe_name(self) -> &'static str {
         match self {
             Edition::Web => "Aether.exe",
+            Edition::Rust => "aether-rust.exe",
             Edition::Lite => "aether-lite.exe",
         }
     }
 
     pub fn needs_core_binaries(self) -> bool {
-        matches!(self, Edition::Lite)
+        matches!(self, Edition::Rust | Edition::Lite)
     }
 
     pub fn from_arg(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
-            "web" | "full" | "aether" => Some(Edition::Web),
-            "lite" => Some(Edition::Lite),
+            "web" | "tauri" | "full" | "aether" | "aether-tauri" => Some(Edition::Web),
+            "rust" | "native" | "aether-rust" => Some(Edition::Rust),
+            "lite" | "aether-lite" => Some(Edition::Lite),
             _ => None,
         }
     }
@@ -317,7 +324,7 @@ fn candidate_search_dirs() -> Vec<PathBuf> {
 pub fn detect_local_edition(edition: Edition) -> Option<PathBuf> {
     let dirs = candidate_search_dirs();
     match edition {
-        Edition::Lite => {
+        Edition::Rust | Edition::Lite => {
             let target = edition.exe_name();
             for dir in dirs {
                 let p = dir.join(target);
@@ -391,7 +398,8 @@ pub fn detect_local_binaries_dir() -> Option<PathBuf> {
 pub fn detect_installed_location() -> Option<PathBuf> {
     // 1. If we're running from inside an install directory itself.
     if let Some(ed) = exe_dir() {
-        if ed.join("aether-native.exe").is_file()
+        if ed.join("aether-rust.exe").is_file()
+            || ed.join("aether-native.exe").is_file()
             || ed.join("aether-lite.exe").is_file()
             || ed.join("Aether.exe").is_file()
             || ed.join("uninstall.exe").is_file()
@@ -416,7 +424,8 @@ pub fn detect_installed_location() -> Option<PathBuf> {
     ];
     for c in candidates {
         if !c.as_os_str().is_empty() && c.is_dir() {
-            if c.join("aether-native.exe").is_file()
+            if c.join("aether-rust.exe").is_file()
+                || c.join("aether-native.exe").is_file()
                 || c.join("aether-lite.exe").is_file()
                 || c.join("Aether.exe").is_file()
                 || c.join("uninstall.exe").is_file()
@@ -915,7 +924,7 @@ async fn run_install(
                 .find(|p| !p.as_os_str().is_empty() && p.is_file())
                 .unwrap_or_else(|| opts.install_dir.join("Aether.exe"))
         }
-        Edition::Lite => {
+        Edition::Rust | Edition::Lite => {
             let dest_exe = opts.install_dir.join(opts.edition.exe_name());
             if let Some(local) = detect_local_edition(opts.edition) {
                 update_progress(
