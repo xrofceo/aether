@@ -11,6 +11,8 @@ import { Check, Copy, QrCode, ScanLine, Upload, X } from 'lucide-react';
 import QRCode from 'qrcode';
 import jsQR from 'jsqr';
 import { useI18n } from '../i18n';
+import { scanQrFromScreen } from '../lib/qrScreenScan';
+import { isTauriEnv } from '../lib/windowBridge';
 import { MODAL_BACKDROP_VARIANTS, MODAL_PANEL_VARIANTS } from '../motion/presets';
 
 export type QrModalMode = 'show' | 'scan';
@@ -77,6 +79,7 @@ export function QrModal({
 
   const [dragOver, setDragOver] = useState(false);
   const [decoding, setDecoding] = useState(false);
+  const [scanningScreen, setScanningScreen] = useState(false);
   const [decodedUri, setDecodedUri] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
 
@@ -90,6 +93,7 @@ export function QrModal({
     setDecodedUri(null);
     setScanError(null);
     setDecoding(false);
+    setScanningScreen(false);
     setDragOver(false);
   }, [open, initialMode, shareLink]);
 
@@ -154,6 +158,38 @@ export function QrModal({
     },
     [onImportUri, t.qrModal.errorImport, t.qrModal.errorLoad, t.qrModal.errorNoQr],
   );
+
+  const handleScanScreen = useCallback(async () => {
+    if (!isTauriEnv()) {
+      setScanError(t.qrModal.errorScreenUnsupported);
+      return;
+    }
+    setScanningScreen(true);
+    setScanError(null);
+    setDecodedUri(null);
+    try {
+      const result = await scanQrFromScreen();
+      if (!result) {
+        setScanError(t.qrModal.errorNoQrScreen);
+        return;
+      }
+      setDecodedUri(result);
+      try {
+        await onImportUri(result);
+      } catch {
+        setScanError(t.qrModal.errorImport);
+      }
+    } catch {
+      setScanError(t.qrModal.errorNoQrScreen);
+    } finally {
+      setScanningScreen(false);
+    }
+  }, [
+    onImportUri,
+    t.qrModal.errorImport,
+    t.qrModal.errorNoQrScreen,
+    t.qrModal.errorScreenUnsupported,
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -354,6 +390,22 @@ export function QrModal({
                   <p className="mb-3.5 text-center text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
                     {t.qrModal.subtitleScan}
                   </p>
+
+                  <button
+                    type="button"
+                    disabled={scanningScreen || decoding}
+                    onClick={() => void handleScanScreen()}
+                    className="mb-3 flex h-[36px] w-full items-center justify-center gap-2 rounded-[8px] border border-[var(--border-rim)] bg-[var(--surface-glass-active)] text-[12px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-rim-bright)] hover:bg-[var(--surface-glass-hover)] focus-visible:outline-none disabled:opacity-50"
+                  >
+                    <ScanLine
+                      aria-hidden="true"
+                      strokeWidth={1.6}
+                      className={`h-3.5 w-3.5 ${scanningScreen ? 'animate-pulse' : ''}`}
+                    />
+                    <span>
+                      {scanningScreen ? t.qrModal.scanningScreen : t.qrModal.scanScreenButton}
+                    </span>
+                  </button>
 
                   <div
                     onDragOver={(e) => {

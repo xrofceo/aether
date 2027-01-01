@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { QrCode } from 'lucide-react';
+import { QrCode, ScanLine } from 'lucide-react';
 import { useAether } from '../../state/AetherContext';
 import { useFeatures } from '../../state/FeaturesContext';
 import { useI18n } from '../../i18n';
+import { parseQrPayload, scanQrFromScreen } from '../../lib/qrScreenScan';
+import { isTauriEnv } from '../../lib/windowBridge';
 import { AETHER_EASE_VELVET } from '../../motion/presets';
 
 function formatGb(bytes: number): string {
@@ -32,17 +34,50 @@ function formatRelativeTime(isoString?: string): string {
 }
 
 export function SubscriptionsTab() {
-  const { groups, updateSubscription, addGroup, deleteGroup } = useAether();
-  const { subscriptionInfo, refreshSubscriptionInfo, rememberSubscriptionUrl, openQrShow } = useFeatures();
+  const { groups, updateSubscription, addGroup, deleteGroup, importProfile, notify } = useAether();
+  const { subscriptionInfo, refreshSubscriptionInfo, rememberSubscriptionUrl, openQrShow, openQrScan } = useFeatures();
   const { t } = useI18n();
   const prefersReducedMotion = Boolean(useReducedMotion());
 
   const [syncingId, setSyncingId] = useState<number | null>(null);
+  const [scanningScreen, setScanningScreen] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const handleScanQrFromScreen = async () => {
+    if (!isTauriEnv()) {
+      openQrScan();
+      return;
+    }
+    if (scanningScreen) return;
+    setScanningScreen(true);
+    try {
+      const raw = await scanQrFromScreen();
+      if (!raw) {
+        notify(t.qrModal.errorNoQrScreen);
+        openQrScan();
+        return;
+      }
+      const parsed = parseQrPayload(raw);
+      if (parsed.kind === 'subscription') {
+        await addGroup(parsed.name, parsed.url);
+        rememberSubscriptionUrl(groups.length + 1, parsed.url);
+      } else if (parsed.kind === 'profile') {
+        await importProfile(parsed.uri);
+      } else {
+        notify(t.qrModal.errorNoQrScreen);
+        openQrScan();
+      }
+    } catch {
+      notify(t.qrModal.errorNoQrScreen);
+      openQrScan();
+    } finally {
+      setScanningScreen(false);
+    }
+  };
 
   const handleSync = async (groupId: number) => {
     if (syncingId !== null) return;
@@ -186,18 +221,31 @@ export function SubscriptionsTab() {
       <div className="mt-4">
         <AnimatePresence mode="wait">
           {!formOpen ? (
-            <motion.button
+            <motion.div
               key="add-trigger"
-              type="button"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               transition={{ duration: 0.14 }}
-              onClick={() => setFormOpen(true)}
-              className="text-[11.5px] text-[#5E5E68] hover:text-[#D0D0D8] transition-colors tracking-[0.01em]"
+              className="flex items-center gap-5"
             >
-              + Add Group
-            </motion.button>
+              <button
+                type="button"
+                onClick={() => setFormOpen(true)}
+                className="text-[11.5px] text-[#5E5E68] hover:text-[#D0D0D8] transition-colors tracking-[0.01em]"
+              >
+                + Add Group
+              </button>
+              <button
+                type="button"
+                disabled={scanningScreen}
+                onClick={() => void handleScanQrFromScreen()}
+                className="inline-flex items-center gap-1.5 text-[11.5px] text-[#8A929E] hover:text-[#F4F4F6] disabled:text-[#5E5E68] transition-colors tracking-[0.01em]"
+              >
+                <ScanLine className={`h-3 w-3 ${scanningScreen ? 'animate-pulse' : ''}`} strokeWidth={1.6} />
+                <span>{scanningScreen ? t.qrModal.scanningScreen : t.subscriptions.scanQr}</span>
+              </button>
+            </motion.div>
           ) : (
             <motion.form
               key="add-form"

@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod elevation;
+pub mod screen_qr;
 pub mod sidecar;
 pub mod sysproxy;
 pub mod system_features;
@@ -139,6 +140,7 @@ pub fn run() {
             system_features::run_quick_speedtest,
             system_features::fetch_subscription_info,
             system_features::set_window_backdrop,
+            screen_qr::capture_screen_rgba,
             tray::update_tray_state,
             commands::core_get_status,
             commands::core_connect,

@@ -8,6 +8,7 @@ import {
 } from './components';
 import { MiniPill } from './components/MiniPill';
 import { QrModal } from './components/QrModal';
+import { parseQrPayload } from './lib/qrScreenScan';
 import { ProWorkspace } from './components/pro';
 import { LocaleProvider } from './i18n';
 import { AetherProvider, useAether } from './state/AetherContext';
@@ -24,10 +25,12 @@ function AetherShell() {
     status,
     liveStats,
     activeProfile,
+    groups,
     toggleConnection,
     importProfile,
+    addGroup,
   } = useAether();
-  const { pauseLabel, qrModal, closeQr } = useFeatures();
+  const { pauseLabel, qrModal, closeQr, rememberSubscriptionUrl } = useFeatures();
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -95,8 +98,16 @@ function AetherShell() {
           title={qrModal.title}
           shareLink={qrModal.shareLink}
           onClose={closeQr}
-          onImportUri={async (uri) => {
-            await importProfile(uri);
+          onImportUri={async (raw) => {
+            const parsed = parseQrPayload(raw);
+            if (parsed.kind === 'subscription') {
+              await addGroup(parsed.name, parsed.url);
+              rememberSubscriptionUrl(groups.length + 1, parsed.url);
+            } else if (parsed.kind === 'profile') {
+              await importProfile(parsed.uri);
+            } else {
+              await importProfile(raw);
+            }
             closeQr();
           }}
         />

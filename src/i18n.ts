@@ -101,6 +101,7 @@ export interface TranslationDict {
     lastUpdated: string;
     copyUrl: string;
     showQr: string;
+    scanQr: string;
     deleteSubscription: string;
     empty: string;
     namePlaceholder: string;
@@ -188,7 +189,11 @@ export interface TranslationDict {
     pasteHint: string;
     decoding: string;
     decoded: string;
+    scanScreenButton: string;
+    scanningScreen: string;
     errorNoQr: string;
+    errorNoQrScreen: string;
+    errorScreenUnsupported: string;
     errorLoad: string;
     errorImport: string;
   };
@@ -282,6 +287,7 @@ const en: TranslationDict = {
     lastUpdated: 'Updated',
     copyUrl: 'Copy URL',
     showQr: 'Show QR',
+    scanQr: 'Scan QR from screen',
     deleteSubscription: 'Delete',
     empty: 'No subscriptions yet',
     namePlaceholder: 'Subscription name',
@@ -369,7 +375,11 @@ const en: TranslationDict = {
     pasteHint: 'Or press Ctrl+V to paste from clipboard',
     decoding: 'Decoding image...',
     decoded: 'Decoded & imported',
+    scanScreenButton: 'Scan Screen',
+    scanningScreen: 'Scanning screen...',
     errorNoQr: 'No QR code detected in this image.',
+    errorNoQrScreen: 'No QR code found on screen. Make sure the QR code is fully visible and try again.',
+    errorScreenUnsupported: 'Screen scanning is available in the desktop app.',
     errorLoad: 'Could not read the selected image.',
     errorImport: 'QR decoded, but importing the URI failed.',
   },
@@ -463,6 +473,7 @@ const ru: TranslationDict = {
     lastUpdated: 'Обновлено',
     copyUrl: 'Копировать URL',
     showQr: 'Показать QR',
+    scanQr: 'Сканировать QR с экрана',
     deleteSubscription: 'Удалить',
     empty: 'Подписок пока нет',
     namePlaceholder: 'Название подписки',
@@ -550,7 +561,11 @@ const ru: TranslationDict = {
     pasteHint: 'Или нажмите Ctrl+V для вставки из буфера',
     decoding: 'Распознавание...',
     decoded: 'Распознано и импортировано',
+    scanScreenButton: 'Сканировать экран',
+    scanningScreen: 'Сканирование экрана...',
     errorNoQr: 'На изображении не найден QR-код.',
+    errorNoQrScreen: 'QR-код на экране не найден. Убедитесь, что он полностью виден, и попробуйте снова.',
+    errorScreenUnsupported: 'Сканирование экрана доступно в десктопном приложении.',
     errorLoad: 'Не удалось прочитать выбранное изображение.',
     errorImport: 'QR распознан, но импортировать URI не удалось.',
   },
