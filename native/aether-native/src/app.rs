@@ -1,10 +1,11 @@
+use crate::features_ui::{ClipboardToastState, PingHistory, SmartProfilesStore};
 use crate::shader_view::{self, GlassUniformParams};
+use crate::tray::{TrayCommand, TrayHandle};
 use aether_core::{elevation, AetherEngine, EngineSnapshot, SimpleProfile, SimpleRoute};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Id, Layout, Pos2, Rect, Sense,
     Stroke, StrokeKind, Vec2, ViewportCommand,
 };
-use eframe::egui_wgpu::wgpu;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,11 +13,9 @@ use std::time::{Duration, Instant};
 
 pub const COMPACT_WIDTH: f32 = 380.0;
 pub const EXPANDED_WIDTH: f32 = 980.0;
-pub const PRO_WIDTH: f32 = 600.0;
 pub const WINDOW_HEIGHT: f32 = 580.0;
 
 const TITLEBAR_HEIGHT: f32 = 38.0;
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 
 // -----------------------------------------------------------------------------
 // Theme & Visual Presets
@@ -397,7 +396,11 @@ impl ProTab {
 pub struct AetherApp {
     engine: AetherEngine,
     theme: NativeThemeConfig,
-    target_format: wgpu::TextureFormat,
+    tray: Option<TrayHandle>,
+    ping_history: PingHistory,
+    clipboard_toast: ClipboardToastState,
+    smart_profiles: SmartProfilesStore,
+    prev_testing_latency: bool,
     pro_expanded: bool,
     active_tab: ProTab,
     selected_route_id: Option<i64>,
@@ -431,10 +434,8 @@ pub struct AetherApp {
 
 impl AetherApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut target_format = wgpu::TextureFormat::Bgra8Unorm;
-        if let Some(rs) = cc.wgpu_render_state.as_ref() {
-            target_format = rs.target_format;
-            shader_view::register_glass_resources(rs, Some(DEPTH_FORMAT));
+        if let Some(gl) = cc.gl.as_ref() {
+            shader_view::init_glass_resources(gl);
         }
 
         // Apply subtle rounded corners on Windows 11 when supported
@@ -458,7 +459,11 @@ impl AetherApp {
         Self {
             engine,
             theme,
-            target_format,
+            tray: TrayHandle::start(),
+            ping_history: PingHistory::load(),
+            clipboard_toast: ClipboardToastState::default(),
+            smart_profiles: SmartProfilesStore::load(),
+            prev_testing_latency: false,
             pro_expanded: false,
             active_tab: ProTab::Nodes,
             selected_route_id: None,
@@ -782,22 +787,20 @@ impl AetherApp {
                 tint_color: self.theme.tint_rgb01(),
                 bg_color: bg_rgb,
             };
-            painter.add(shader_view::glass_paint_callback(
-                rect,
-                params,
-                self.target_format,
-                Some(DEPTH_FORMAT),
-            ));
+            painter.add(shader_view::glass_paint_callback(rect, params));
         }
 
-        // Exact v0.2.2 geometry:
-        // Pill: mx=20, mb=20, h=42 -> top = bottom - 62
-        // Orb: 160px halo container, mb=18 above pill -> center = bottom - 62 - 18 - 80 = bottom - 160 (= 420 on 580!)
+        // Floating live connected app pills + animated Bezier traffic streams across ALL 9 visuals
+        self.draw_app_flow_overlay(ctx, ui, &painter, pal, snap, rect);
+
+        // Exact v0.2.2 geometry (harmoniously spaced on taller fullscreen windows):
+        let pill_bottom_pad = if rect.height() > 740.0 { 26.0 } else { 20.0 };
+        let orb_gap = if rect.height() > 740.0 { 36.0 } else { 18.0 };
         let pill_rect = Rect::from_min_max(
-            Pos2::new(rect.left() + 20.0, rect.bottom() - 62.0),
-            Pos2::new(rect.right() - 20.0, rect.bottom() - 20.0),
+            Pos2::new(rect.left() + 20.0, rect.bottom() - pill_bottom_pad - 42.0),
+            Pos2::new(rect.right() - 20.0, rect.bottom() - pill_bottom_pad),
         );
-        let orb_center = Pos2::new(rect.center().x, pill_rect.top() - 18.0 - 80.0);
+        let orb_center = Pos2::new(rect.center().x, pill_rect.top() - orb_gap - 80.0);
         let outer_r = 62.0; // 124px outer specular rim
         let inner_r = 54.0; // 108px inner frosted disc
         let orb_rect = Rect::from_center_size(orb_center, Vec2::splat(outer_r * 2.0));
@@ -1083,6 +1086,221 @@ impl AetherApp {
         }
     }
 
+    // Floating live connected app pills with Bezier traffic pulses across ALL 9 visuals.
+    fn draw_app_flow_overlay(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        pal: ThemePalette,
+        snap: &EngineSnapshot,
+        rect: Rect,
+    ) {
+        if snap.connection_state != "connected" || snap.connections.is_empty() {
+            return;
+        }
+        let area = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() + TITLEBAR_HEIGHT + 6.0),
+            Pos2::new(rect.right(), rect.bottom() - 210.0),
+        );
+        if area.height() < 120.0 {
+            return;
+        }
+
+        // (is_left, pill_y_pct, target_x_pct, target_y_pct, bend_y) tailored to each of the 9 WGSL visuals
+        let slots: [(bool, f32, f32, f32, f32); 6] = match self.theme.hero_mode {
+            // 0/1/2: diagonal S-ribbon
+            0 | 1 | 2 => [
+                (true, 0.26, 0.36, 0.50, 0.10),
+                (false, 0.18, 0.68, 0.26, -0.06),
+                (true, 0.62, 0.48, 0.42, 0.04),
+                (false, 0.50, 0.57, 0.36, 0.06),
+                (true, 0.14, 0.58, 0.32, -0.04),
+                (false, 0.68, 0.46, 0.50, 0.08),
+            ],
+            // 3: Trefoil Knot
+            3 => [
+                (true, 0.24, 0.44, 0.32, 0.03),
+                (false, 0.26, 0.56, 0.33, 0.03),
+                (true, 0.52, 0.41, 0.46, 0.04),
+                (false, 0.54, 0.59, 0.45, 0.04),
+                (true, 0.10, 0.49, 0.24, 0.02),
+                (false, 0.12, 0.52, 0.25, 0.02),
+            ],
+            // 4: Orbital Rings
+            4 => [
+                (true, 0.22, 0.37, 0.34, -0.06),
+                (false, 0.22, 0.63, 0.34, -0.06),
+                (true, 0.48, 0.33, 0.42, 0.06),
+                (false, 0.48, 0.67, 0.42, 0.06),
+                (true, 0.66, 0.43, 0.50, 0.08),
+                (false, 0.66, 0.57, 0.50, 0.08),
+            ],
+            // 5: Glass Horizon Wave
+            5 => [
+                (true, 0.18, 0.28, 0.42, 0.06),
+                (false, 0.18, 0.72, 0.42, 0.06),
+                (true, 0.64, 0.38, 0.44, -0.06),
+                (false, 0.64, 0.62, 0.44, -0.06),
+                (true, 0.08, 0.46, 0.40, 0.08),
+                (false, 0.08, 0.54, 0.40, 0.08),
+            ],
+            // 6: Liquid Lens
+            6 => [
+                (true, 0.24, 0.37, 0.34, -0.03),
+                (false, 0.24, 0.63, 0.34, -0.03),
+                (true, 0.52, 0.36, 0.44, 0.03),
+                (false, 0.52, 0.64, 0.44, 0.03),
+                (true, 0.10, 0.44, 0.26, -0.02),
+                (false, 0.10, 0.56, 0.26, -0.02),
+            ],
+            // 7: Mobius Glass
+            7 => [
+                (true, 0.22, 0.39, 0.34, 0.04),
+                (false, 0.24, 0.62, 0.35, -0.04),
+                (true, 0.54, 0.38, 0.46, -0.04),
+                (false, 0.52, 0.61, 0.45, 0.04),
+                (true, 0.10, 0.48, 0.26, 0.02),
+                (false, 0.68, 0.51, 0.52, 0.05),
+            ],
+            // 8: Traffic Aurora
+            8 => [
+                (true, 0.18, 0.29, 0.30, -0.05),
+                (false, 0.18, 0.71, 0.30, -0.05),
+                (true, 0.40, 0.36, 0.41, -0.03),
+                (false, 0.40, 0.64, 0.41, -0.03),
+                (true, 0.62, 0.43, 0.50, 0.02),
+                (false, 0.62, 0.57, 0.50, 0.02),
+            ],
+            // none: gently flows downward toward Connect Orb
+            _ => [
+                (true, 0.30, 0.48, 0.74, 0.12),
+                (false, 0.30, 0.52, 0.74, 0.12),
+                (true, 0.52, 0.46, 0.78, 0.08),
+                (false, 0.52, 0.54, 0.78, 0.08),
+                (true, 0.14, 0.49, 0.70, 0.14),
+                (false, 0.14, 0.51, 0.70, 0.14),
+            ],
+        };
+
+        let mut clicked_any = false;
+        let flow_speed = 0.48 + self.smooth_traffic * 0.75;
+
+        for (i, conn) in snap.connections.iter().take(slots.len()).enumerate() {
+            let (is_left, y_pct, tx_pct, ty_pct, bend) = slots[i];
+            let lower = conn.outbound.to_ascii_lowercase();
+            let col = if lower.contains("direct") || lower.contains("bypass") || lower == "freedom"
+            {
+                Color32::from_rgb(0x4E, 0xA8, 0x85)
+            } else if lower.contains("block") || lower.contains("reject") || lower == "blackhole" {
+                Color32::from_rgb(0xC0, 0x6C, 0x6C)
+            } else {
+                Color32::from_rgb(0x7D, 0xD3, 0xFC)
+            };
+
+            let label = truncate_str(&conn.label, 13);
+            let font = FontId::new(10.5, FontFamily::Proportional);
+            let galley = painter.layout_no_wrap(label.clone(), font.clone(), pal.text_primary);
+            let pill_w = (galley.size().x + 26.0).clamp(52.0, 118.0);
+            let pill_h = 23.0;
+            let py = area.top() + area.height() * y_pct;
+            let pill_rect = if is_left {
+                Rect::from_min_size(Pos2::new(area.left() + 14.0, py - pill_h * 0.5), Vec2::new(pill_w, pill_h))
+            } else {
+                Rect::from_min_size(
+                    Pos2::new(area.right() - 14.0 - pill_w, py - pill_h * 0.5),
+                    Vec2::new(pill_w, pill_h),
+                )
+            };
+
+            let start = Pos2::new(
+                if is_left { pill_rect.right() } else { pill_rect.left() },
+                pill_rect.center().y,
+            );
+            let end = Pos2::new(area.left() + area.width() * tx_pct, area.top() + area.height() * ty_pct);
+            let c1 = Pos2::new(
+                start.x + if is_left { area.width() * 0.14 } else { -area.width() * 0.14 },
+                start.y + area.height() * bend,
+            );
+            let c2 = Pos2::new(
+                end.x + if is_left { -area.width() * 0.08 } else { area.width() * 0.08 },
+                end.y - area.height() * bend * 0.4,
+            );
+
+            // Subtle curve track
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [start, c1, c2, end],
+                false,
+                Color32::TRANSPARENT,
+                Stroke::new(
+                    1.0_f32,
+                    Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 38),
+                ),
+            ));
+
+            // Travelling glowing energy pulse along the cubic Bezier
+            let t = (self.sim_time * flow_speed + i as f32 * 0.29).fract();
+            let mt = 1.0 - t;
+            let px = mt * mt * mt * start.x
+                + 3.0 * mt * mt * t * c1.x
+                + 3.0 * mt * t * t * c2.x
+                + t * t * t * end.x;
+            let py_dot = mt * mt * mt * start.y
+                + 3.0 * mt * mt * t * c1.y
+                + 3.0 * mt * t * t * c2.y
+                + t * t * t * end.y;
+            let dot_pos = Pos2::new(px, py_dot);
+            painter.circle_filled(
+                dot_pos,
+                4.2,
+                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 52),
+            );
+            painter.circle_filled(
+                dot_pos,
+                1.9,
+                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 215),
+            );
+            painter.circle_filled(
+                end,
+                2.2,
+                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 150),
+            );
+
+            // Frosted obsidian pill
+            let resp = ui.interact(pill_rect, Id::new(("flow_pill", i, &conn.label)), Sense::click());
+            if resp.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                clicked_any = true;
+            }
+            let bg = if resp.hovered() {
+                Color32::from_rgba_unmultiplied(20, 20, 28, 224)
+            } else {
+                Color32::from_rgba_unmultiplied(11, 11, 16, 188)
+            };
+            let border = if resp.hovered() {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 62)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+            };
+            painter.rect(pill_rect, CornerRadius::same(12), bg, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+            painter.circle_filled(Pos2::new(pill_rect.left() + 10.0, pill_rect.center().y), 2.5, col);
+            painter.text(
+                Pos2::new(pill_rect.left() + 18.0, pill_rect.center().y),
+                Align2::LEFT_CENTER,
+                label,
+                font,
+                pal.text_primary,
+            );
+        }
+
+        if clicked_any {
+            self.active_tab = ProTab::Routing;
+            self.set_pro_expanded(ctx, true);
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Right Pane (600px, pure #060608 borderless Pro Mode matching v0.2.2)
     // -------------------------------------------------------------------------
@@ -1095,9 +1313,11 @@ impl AetherApp {
             Stroke::new(1.0_f32, pal.border_hairline),
         );
 
+        let content_w = (rect.width() - 48.0).min(920.0).max(200.0);
+        let side_pad = ((rect.width() - content_w) * 0.5).max(24.0);
         let inner = Rect::from_min_max(
-            Pos2::new(rect.left() + 24.0, rect.top() + TITLEBAR_HEIGHT),
-            Pos2::new(rect.right() - 24.0, rect.bottom() - 44.0),
+            Pos2::new(rect.left() + side_pad, rect.top() + TITLEBAR_HEIGHT),
+            Pos2::new(rect.right() - side_pad, rect.bottom() - 44.0),
         );
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
 
@@ -1917,7 +2137,7 @@ impl AetherApp {
                     ui,
                     &pal,
                     "Edition",
-                    "Aether Native (Pure Rust · wgpu)",
+                    "Aether Rust (Pure OpenGL · Zero WebView2)",
                     |ui| {
                         ui.label(
                             egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
@@ -2011,12 +2231,46 @@ impl eframe::App for AetherApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        while let Some(cmd) = self.tray.as_ref().and_then(|t| t.poll()) {
+            match cmd {
+                TrayCommand::ShowHide => {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                }
+                TrayCommand::ToggleConnect => {
+                    self.trigger_pulse();
+                    self.engine.toggle_connection();
+                }
+                TrayCommand::AutoBest => {
+                    self.engine.auto_best();
+                }
+                TrayCommand::Quit => {
+                    self.shutdown_once();
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            }
+        }
+
         if ctx.input(|i| i.viewport().close_requested()) {
             self.shutdown_once();
         }
 
         let pal = self.theme.palette();
         let snap = self.engine.snapshot();
+
+        // Record latency history samples when a ping sweep finishes
+        if self.prev_testing_latency && !snap.testing_latency {
+            for p in &snap.profiles {
+                if let Some(ms) = p.latency_ms {
+                    self.ping_history.record(&p.id.to_string(), ms);
+                }
+            }
+            self.ping_history.save();
+        }
+        self.prev_testing_latency = snap.testing_latency;
+
+        // Poll clipboard ONLY when window gains focus (zero background polling)
+        self.clipboard_toast.poll_on_focus(ctx);
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg_canvas))
@@ -2027,17 +2281,23 @@ impl eframe::App for AetherApp {
                 let _ = ui.allocate_exact_size(full.size(), Sense::hover());
 
                 // Left pane spans FULL height (0..580) seamlessly behind floating Titlebar/Orb/Pill
+                // Left hero pane scales harmoniously on wide fullscreen monitors
+                let left_w = if self.pro_expanded && full.width() >= 1180.0 {
+                    (full.width() * 0.31).clamp(COMPACT_WIDTH, 468.0)
+                } else {
+                    COMPACT_WIDTH
+                };
                 let left_rect = Rect::from_min_max(
                     full.min,
-                    Pos2::new((full.left() + COMPACT_WIDTH).min(full.right()), full.bottom()),
+                    Pos2::new((full.left() + left_w).min(full.right()), full.bottom()),
                 );
                 self.draw_left_pane(ctx, ui, pal, &snap, left_rect);
 
-                // Right Pro pane spans FULL height (0..580) in pure #060608
-                if self.pro_expanded && full.width() > COMPACT_WIDTH + 20.0 {
+                // Right Pro pane spans remaining width cleanly (centered editorial container inside!)
+                if self.pro_expanded && full.width() > left_w + 20.0 {
                     let right_rect = Rect::from_min_max(
                         Pos2::new(left_rect.right(), full.top()),
-                        Pos2::new((left_rect.right() + PRO_WIDTH).min(full.right()), full.bottom()),
+                        Pos2::new(full.right(), full.bottom()),
                     );
                     self.draw_pro_pane(ctx, ui, pal, &snap, right_rect);
                 }
@@ -2058,7 +2318,10 @@ impl eframe::App for AetherApp {
         self.schedule_adaptive_repaint(ctx, &snap);
     }
 
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let Some(gl) = gl {
+            shader_view::destroy_glass_resources(gl);
+        }
         self.shutdown_once();
     }
 }

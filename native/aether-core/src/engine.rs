@@ -59,6 +59,14 @@ pub struct SimpleRoute {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct SimpleConnection {
+    pub label: String,
+    pub outbound: String,
+    pub bytes: u64,
+    pub count: usize,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct EngineSnapshot {
     pub core_state: String,
     pub core_error: Option<String>,
@@ -76,6 +84,7 @@ pub struct EngineSnapshot {
     pub profiles: Vec<SimpleProfile>,
     pub groups: Vec<SimpleGroup>,
     pub routes: Vec<SimpleRoute>,
+    pub connections: Vec<SimpleConnection>,
     pub logs: Vec<String>,
     pub notice: Option<String>,
     pub testing_latency: bool,
@@ -862,6 +871,59 @@ fn start_streams(inner: Arc<EngineInner>) {
                 } else if is_connected {
                     update_snapshot(&inner_stats, |s| {
                         s.uptime_secs = uptime;
+                    });
+                }
+
+                if is_connected {
+                    if let Ok(conns) = stats_client.list_connections().await {
+                        let mut grouped: std::collections::BTreeMap<String, SimpleConnection> =
+                            std::collections::BTreeMap::new();
+                        for c in conns.connections {
+                            let raw = if !c.process.trim().is_empty() {
+                                c.process.trim().to_string()
+                            } else if !c.domain.trim().is_empty() {
+                                c.domain.trim().to_string()
+                            } else {
+                                c.destination
+                                    .rsplit_once(':')
+                                    .map(|(h, _)| h)
+                                    .unwrap_or(&c.destination)
+                                    .to_string()
+                            };
+                            let cleaned = raw
+                                .trim_end_matches(".exe")
+                                .trim_end_matches(".EXE")
+                                .to_string();
+                            if cleaned.is_empty() {
+                                continue;
+                            }
+                            let key = cleaned.to_ascii_lowercase();
+                            let out_tag = if !c.outbound_tag.trim().is_empty() {
+                                c.outbound_tag
+                            } else {
+                                c.outbound
+                            };
+                            let entry = grouped.entry(key).or_insert_with(|| SimpleConnection {
+                                label: cleaned,
+                                outbound: out_tag.clone(),
+                                bytes: 0,
+                                count: 0,
+                            });
+                            entry.bytes = entry.bytes.saturating_add(c.upload).saturating_add(c.download);
+                            entry.count += 1;
+                        }
+                        let mut list: Vec<SimpleConnection> = grouped.into_values().collect();
+                        list.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| b.count.cmp(&a.count)));
+                        list.truncate(6);
+                        update_snapshot(&inner_stats, |s| {
+                            s.connections = list;
+                        });
+                    }
+                } else {
+                    update_snapshot(&inner_stats, |s| {
+                        if !s.connections.is_empty() {
+                            s.connections.clear();
+                        }
                     });
                 }
 

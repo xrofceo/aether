@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 aether-core = { path = "../aether-core" }
-eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts"] }
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
 raw-window-handle = "0.6"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde.workspace = true

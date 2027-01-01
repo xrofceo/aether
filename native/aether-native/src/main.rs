@@ -1,10 +1,12 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod features_ui;
 mod shader_view;
+mod share_bundle;
+mod tray;
 
 use eframe::egui;
-use eframe::egui_wgpu::{wgpu, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 
 fn install_crash_logger() {
     let prev = std::panic::take_hook();
@@ -38,17 +40,12 @@ fn main() -> eframe::Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(900));
     }
 
-    let wgpu_setup = WgpuSetup::CreateNew(WgpuSetupCreateNew {
-        power_preference: wgpu::PowerPreference::LowPower,
-        ..Default::default()
-    });
-
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("aether")
         .with_inner_size([app::COMPACT_WIDTH, app::WINDOW_HEIGHT])
         .with_min_inner_size([app::COMPACT_WIDTH, app::WINDOW_HEIGHT])
         .with_decorations(false)
-        .with_resizable(false)
+        .with_resizable(true)
         .with_transparent(false);
     if let Some(icon) = load_app_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
@@ -58,13 +55,10 @@ fn main() -> eframe::Result<()> {
         viewport,
         depth_buffer: 24,
         stencil_buffer: 0,
+        multisampling: 0,
         persist_window: false,
         centered: true,
-        wgpu_options: WgpuConfiguration {
-            wgpu_setup,
-            present_mode: wgpu::PresentMode::AutoVsync,
-            ..Default::default()
-        },
+        renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
 

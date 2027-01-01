@@ -21,6 +21,7 @@ android/app/build/
 android/app/src/main/assets/www/
 android/local.properties
 *.apk
+aether-rust.exe
 
 # Sidecar runtime binaries (downloaded/bundled separately)
 src-tauri/binaries/*.exe
