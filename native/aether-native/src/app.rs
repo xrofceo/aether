@@ -16,7 +16,6 @@ pub const PRO_WIDTH: f32 = 600.0;
 pub const WINDOW_HEIGHT: f32 = 580.0;
 
 const TITLEBAR_HEIGHT: f32 = 38.0;
-const FOOTER_HEIGHT: f32 = 28.0;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 
 // -----------------------------------------------------------------------------
@@ -385,12 +384,12 @@ impl ProTab {
 
     fn label(self) -> &'static str {
         match self {
-            ProTab::Nodes => "Nodes",
-            ProTab::Routing => "Routing",
-            ProTab::Subscriptions => "Subscriptions",
-            ProTab::Logs => "Logs",
-            ProTab::Appearance => "Appearance",
-            ProTab::Settings => "Settings",
+            ProTab::Nodes => "Серверы",
+            ProTab::Routing => "Маршруты",
+            ProTab::Subscriptions => "Подписки",
+            ProTab::Logs => "Журнал",
+            ProTab::Appearance => "Оформление",
+            ProTab::Settings => "Настройки",
         }
     }
 }
@@ -407,6 +406,7 @@ pub struct AetherApp {
     uri_input: String,
     sub_url_input: String,
     node_filter: String,
+    import_open: bool,
     log_auto_scroll: bool,
 
     // Shader animation state (smoothly damped on CPU)
@@ -420,6 +420,10 @@ pub struct AetherApp {
     pulse_progress: f32,
     pulse_active: bool,
     prev_conn_state: String,
+
+    // Cached smooth CSS-equivalent radial gradient textures (zero banding / zero alpha stacking!)
+    orb_halo_tex: Option<egui::TextureHandle>,
+    orb_disc_tex: Option<egui::TextureHandle>,
 
     // Lifecycle
     shutdown_done: bool,
@@ -436,6 +440,8 @@ impl AetherApp {
         // Apply subtle rounded corners on Windows 11 when supported
         #[cfg(windows)]
         apply_windows_rounded_corners(cc);
+
+        setup_windows_fonts(&cc.egui_ctx);
 
         let theme = NativeThemeConfig::load();
         apply_egui_visuals(&cc.egui_ctx, theme.palette());
@@ -459,6 +465,7 @@ impl AetherApp {
             uri_input: String::new(),
             sub_url_input: String::new(),
             node_filter: String::new(),
+            import_open: false,
             log_auto_scroll: true,
             last_frame: Instant::now(),
             sim_time: 0.0,
@@ -470,6 +477,24 @@ impl AetherApp {
             pulse_progress: 0.0,
             pulse_active: false,
             prev_conn_state: snap.connection_state,
+            orb_halo_tex: Some(make_radial_texture(
+                &cc.egui_ctx,
+                "orb_halo",
+                192,
+                0.5,
+                0.5,
+                0.5,
+                |t| (1.0 - t).powf(2.6) * 0.22,
+            )),
+            orb_disc_tex: Some(make_radial_texture(
+                &cc.egui_ctx,
+                "orb_disc",
+                128,
+                0.5,
+                0.88,
+                0.55,
+                |t| (1.0 - t).powf(2.1) * 0.16,
+            )),
             shutdown_done: false,
         }
     }
@@ -582,123 +607,113 @@ impl AetherApp {
     }
 
     // -------------------------------------------------------------------------
-    // Top Titlebar (38px, draggable)
+    // Floating Titlebar (38px, draggable, zero border in Compact mode)
     // -------------------------------------------------------------------------
 
-    fn draw_titlebar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: ThemePalette, snap: &EngineSnapshot) {
-        let (bar_rect, bar_resp) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), TITLEBAR_HEIGHT), Sense::click_and_drag());
-
+    fn draw_titlebar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: ThemePalette, snap: &EngineSnapshot, bar_rect: Rect) {
+        let bar_resp = ui.interact(bar_rect, Id::new("titlebar_drag"), Sense::click_and_drag());
         let painter = ui.painter();
-        painter.rect_filled(bar_rect, CornerRadius::ZERO, pal.bg_canvas);
-        painter.line_segment(
-            [
-                Pos2::new(bar_rect.left(), bar_rect.bottom() - 0.5),
-                Pos2::new(bar_rect.right(), bar_rect.bottom() - 0.5),
-            ],
-            Stroke::new(1.0_f32, pal.border_hairline),
-        );
 
-        // Left: wordmark + tiny core status dot
-        let dot_color = match snap.core_state.as_str() {
-            "running" => {
-                if snap.connection_state == "connected" {
-                    pal.status_low
-                } else {
-                    pal.status_idle
-                }
-            }
-            "starting" => pal.status_mid,
-            "failed" => pal.status_high,
-            _ => pal.status_idle,
-        };
-        painter.circle_filled(Pos2::new(bar_rect.left() + 18.0, bar_rect.center().y), 2.5, dot_color);
+        // In Pro mode only, whisper-thin border on the right pane header (matching v0.2.2)
+        if self.pro_expanded {
+            painter.line_segment(
+                [
+                    Pos2::new(bar_rect.left() + COMPACT_WIDTH, bar_rect.bottom() - 0.5),
+                    Pos2::new(bar_rect.right(), bar_rect.bottom() - 0.5),
+                ],
+                Stroke::new(1.0_f32, pal.border_hairline),
+            );
+        }
+
+        // Left: crisp lowercase "aether" wordmark (zero clutter, zero status dot)
         painter.text(
-            Pos2::new(bar_rect.left() + 28.0, bar_rect.center().y),
+            Pos2::new(bar_rect.left() + 20.0, bar_rect.center().y),
             Align2::LEFT_CENTER,
             "aether",
-            FontId::new(13.5, FontFamily::Proportional),
+            FontId::new(14.0, FontFamily::Name("semibold".into())),
             pal.text_primary,
         );
 
-        // Right controls: Pro toggle, Minimize, Close
+        // Compact mode: optional whisper-quiet centered status notice
+        if !self.pro_expanded {
+            let notice = snap
+                .notice
+                .as_deref()
+                .filter(|s| !s.trim().is_empty());
+            if let Some(text) = notice {
+                painter.text(
+                    Pos2::new(bar_rect.center().x, bar_rect.center().y),
+                    Align2::CENTER_CENTER,
+                    truncate_str(text, 28),
+                    FontId::new(11.0, FontFamily::Proportional),
+                    pal.text_secondary,
+                );
+            }
+        }
+
+        // Right controls matching v0.2.2: [mini capsule] [pro dot] [—] [×]
         let close_rect = Rect::from_center_size(
-            Pos2::new(bar_rect.right() - 22.0, bar_rect.center().y),
-            Vec2::new(28.0, 24.0),
+            Pos2::new(bar_rect.right() - 26.0, bar_rect.center().y),
+            Vec2::new(28.0, 26.0),
         );
         let min_rect = Rect::from_center_size(
-            Pos2::new(bar_rect.right() - 52.0, bar_rect.center().y),
-            Vec2::new(28.0, 24.0),
+            Pos2::new(bar_rect.right() - 56.0, bar_rect.center().y),
+            Vec2::new(28.0, 26.0),
         );
         let pro_rect = Rect::from_center_size(
-            Pos2::new(bar_rect.right() - 96.0, bar_rect.center().y),
-            Vec2::new(50.0, 22.0),
+            Pos2::new(bar_rect.right() - 86.0, bar_rect.center().y),
+            Vec2::new(28.0, 26.0),
         );
 
         let close_resp = ui.interact(close_rect, Id::new("tb_close"), Sense::click());
         let min_resp = ui.interact(min_rect, Id::new("tb_min"), Sense::click());
         let pro_resp = ui.interact(pro_rect, Id::new("tb_pro"), Sense::click());
 
-        // Pro button with dot
-        let pro_bg = if self.pro_expanded {
-            pal.surface_active
-        } else if pro_resp.hovered() {
-            pal.surface_hover
-        } else {
-            Color32::TRANSPARENT
-        };
-        let pro_border = if self.pro_expanded {
-            pal.border_rim_bright
-        } else {
-            pal.border_hairline
-        };
-        painter.rect(
-            pro_rect,
-            CornerRadius::same(11),
-            pro_bg,
-            Stroke::new(1.0_f32, pro_border),
-            StrokeKind::Inside,
-        );
+        // Pro dot toggle (12px outer ring when Pro is active, crisp 4.5px dot)
+        if pro_resp.hovered() {
+            painter.rect_filled(pro_rect, CornerRadius::same(6), pal.surface_hover);
+        }
+        if self.pro_expanded {
+            painter.circle_stroke(
+                pro_rect.center(),
+                6.0,
+                Stroke::new(1.0_f32, pal.border_rim_bright),
+            );
+        }
         painter.circle_filled(
-            Pos2::new(pro_rect.left() + 11.0, pro_rect.center().y),
-            2.6,
+            pro_rect.center(),
+            2.25,
             if self.pro_expanded {
-                pal.status_low
+                pal.text_primary
+            } else if pro_resp.hovered() {
+                pal.text_primary
             } else {
                 pal.text_muted
             },
         );
-        painter.text(
-            Pos2::new(pro_rect.left() + 20.0, pro_rect.center().y),
-            Align2::LEFT_CENTER,
-            "Pro",
-            FontId::new(11.0, FontFamily::Proportional),
-            if self.pro_expanded {
-                pal.text_primary
-            } else {
-                pal.text_secondary
-            },
-        );
 
-        // Minimize button
+        // Minimize (10px hairline)
         if min_resp.hovered() {
             painter.rect_filled(min_rect, CornerRadius::same(6), pal.surface_hover);
         }
         painter.line_segment(
             [
-                Pos2::new(min_rect.center().x - 5.0, min_rect.center().y + 1.0),
-                Pos2::new(min_rect.center().x + 5.0, min_rect.center().y + 1.0),
+                Pos2::new(min_rect.center().x - 5.0, min_rect.center().y),
+                Pos2::new(min_rect.center().x + 5.0, min_rect.center().y),
             ],
-            Stroke::new(1.2_f32, pal.text_secondary),
+            Stroke::new(
+                1.1_f32,
+                if min_resp.hovered() {
+                    pal.text_primary
+                } else {
+                    pal.text_secondary
+                },
+            ),
         );
 
-        // Close button
+        // Close (10px crisp ×)
         if close_resp.hovered() {
-            painter.rect_filled(
-                close_rect,
-                CornerRadius::same(6),
-                Color32::from_rgba_unmultiplied(192, 108, 108, 60),
-            );
+            painter.rect_filled(close_rect, CornerRadius::same(6), pal.surface_hover);
         }
         let x_col = if close_resp.hovered() {
             pal.text_primary
@@ -708,11 +723,11 @@ impl AetherApp {
         let xc = close_rect.center();
         painter.line_segment(
             [Pos2::new(xc.x - 4.0, xc.y - 4.0), Pos2::new(xc.x + 4.0, xc.y + 4.0)],
-            Stroke::new(1.2_f32, x_col),
+            Stroke::new(1.15_f32, x_col),
         );
         painter.line_segment(
             [Pos2::new(xc.x + 4.0, xc.y - 4.0), Pos2::new(xc.x - 4.0, xc.y + 4.0)],
-            Stroke::new(1.2_f32, x_col),
+            Stroke::new(1.15_f32, x_col),
         );
 
         // Actions
@@ -732,7 +747,7 @@ impl AetherApp {
     }
 
     // -------------------------------------------------------------------------
-    // Left Pane (380px): WGSL Glass Shader + Connect Orb + Node Selector Pill
+    // Left Pane (380×580 FULL HEIGHT): WGSL Glass Shader + Connect Orb + Pill
     // -------------------------------------------------------------------------
 
     fn draw_left_pane(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: ThemePalette, snap: &EngineSnapshot, rect: Rect) {
@@ -741,7 +756,7 @@ impl AetherApp {
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, pal.bg_canvas);
 
-        // Live transparent blown-glass WGSL shader covering the left pane
+        // Full-height transparent blown-glass WGSL shader behind floating Titlebar/Orb/Pill
         if self.theme.hero_mode >= 0 {
             let ppp = ctx.pixels_per_point();
             let bg_rgb = color_to_rgb01(pal.bg_canvas);
@@ -775,127 +790,183 @@ impl AetherApp {
             ));
         }
 
-        // Centered Connect Orb aligned with shader's orb_center (0.0, -0.44) => y_frac = 0.72
-        let orb_center = Pos2::new(rect.center().x, rect.top() + rect.height() * 0.72);
-        let orb_radius = 58.0;
-        let orb_rect = Rect::from_center_size(orb_center, Vec2::splat(orb_radius * 2.0));
+        // Exact v0.2.2 geometry:
+        // Pill: mx=20, mb=20, h=42 -> top = bottom - 62
+        // Orb: 160px halo container, mb=18 above pill -> center = bottom - 62 - 18 - 80 = bottom - 160 (= 420 on 580!)
+        let pill_rect = Rect::from_min_max(
+            Pos2::new(rect.left() + 20.0, rect.bottom() - 62.0),
+            Pos2::new(rect.right() - 20.0, rect.bottom() - 20.0),
+        );
+        let orb_center = Pos2::new(rect.center().x, pill_rect.top() - 18.0 - 80.0);
+        let outer_r = 62.0; // 124px outer specular rim
+        let inner_r = 54.0; // 108px inner frosted disc
+        let orb_rect = Rect::from_center_size(orb_center, Vec2::splat(outer_r * 2.0));
         let orb_resp = ui.interact(orb_rect, Id::new("connect_orb"), Sense::click());
+        if orb_resp.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
 
         let is_connected = snap.connection_state == "connected";
-        let is_connecting =
-            snap.connection_state == "connecting" || snap.connection_state == "disconnecting";
+        let is_connecting = snap.connection_state == "connecting";
+        let is_disconnecting = snap.connection_state == "disconnecting";
+        let is_active = is_connected || is_connecting;
         let hover_t = orb_resp.hovered();
         let down_t = orb_resp.is_pointer_button_down_on();
-        let draw_r = if down_t { orb_radius * 0.965 } else { orb_radius };
+        let scale = if down_t { 0.965 } else { 1.0 };
+        let draw_outer = outer_r * scale;
+        let draw_inner = inner_r * scale;
 
-        // Subtle outer halo
-        if is_connected || is_connecting {
-            let glow_col = if is_connected {
-                with_alpha(pal.status_low, 36)
+        // Layer 1: Smooth radial ambient halo (single GPU texture, matches CSS radial-gradient)
+        if let Some(tex) = &self.orb_halo_tex {
+            let halo_alpha = if is_connected {
+                0.78 + 0.22 * (self.sim_time * 1.3).sin().abs()
+            } else if is_connecting {
+                0.68 + 0.26 * (self.sim_time * 3.1).sin().abs()
             } else {
-                with_alpha(pal.status_mid, 32)
+                0.38
             };
-            painter.circle_filled(orb_center, draw_r + 12.0, glow_col);
+            let halo_rect = Rect::from_center_size(orb_center, Vec2::splat(draw_outer * 2.0 + 48.0));
+            let tint = if pal.is_light {
+                Color32::from_rgba_unmultiplied(18, 22, 34, (halo_alpha * 165.0).round() as u8)
+            } else {
+                Color32::from_rgba_unmultiplied(245, 247, 250, (halo_alpha * 255.0).round() as u8)
+            };
+            painter.image(
+                tex.id(),
+                halo_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                tint,
+            );
         }
 
-        // Frosted inner fill
-        let fill_col = if pal.is_light {
-            if hover_t {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 232)
-            } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 206)
-            }
-        } else if is_connected {
-            Color32::from_rgba_unmultiplied(16, 24, 22, 195)
-        } else if hover_t {
-            Color32::from_rgba_unmultiplied(22, 22, 28, 200)
-        } else {
-            Color32::from_rgba_unmultiplied(12, 12, 16, 178)
-        };
-        painter.circle_filled(orb_center, draw_r, fill_col);
-
-        // Crisp outer specular ring
-        let ring_color = if is_connected {
-            with_alpha(pal.status_low, if hover_t { 220 } else { 165 })
-        } else if is_connecting {
-            with_alpha(pal.status_mid, 180)
-        } else if hover_t {
-            pal.border_rim_bright
-        } else {
-            pal.border_rim
-        };
-        painter.circle_stroke(orb_center, draw_r, Stroke::new(1.2_f32, ring_color));
-        painter.circle_stroke(
+        // Layer 2: Outer 124px top-lit specular gradient rim (matches CSS linear-gradient 172deg)
+        draw_specular_ring(
+            &painter,
             orb_center,
-            draw_r - 5.0,
-            Stroke::new(1.0_f32, with_alpha(pal.text_primary, if pal.is_light { 16 } else { 14 })),
+            draw_outer,
+            1.35,
+            is_active || hover_t,
+            pal.is_light,
         );
 
-        // Rotating arc while connecting/disconnecting
-        if is_connecting {
-            let start_ang = self.sim_time * 3.8;
-            let arc_len = 1.65;
-            let steps = 20;
-            let pts: Vec<Pos2> = (0..=steps)
-                .map(|i| {
-                    let a = start_ang + arc_len * (i as f32 / steps as f32);
-                    Pos2::new(
-                        orb_center.x + a.cos() * (draw_r + 1.5),
-                        orb_center.y + a.sin() * (draw_r + 1.5),
-                    )
-                })
-                .collect();
-            painter.add(egui::Shape::line(pts, Stroke::new(2.0_f32, pal.status_mid)));
+        // Layer 2b: Delicate rotating pearl conic shimmer arc while connecting
+        if is_connecting || is_disconnecting {
+            let start_ang = self.sim_time * 3.9;
+            let segs = 28;
+            let span = 2.4;
+            for i in 0..segs {
+                let f0 = i as f32 / segs as f32;
+                let f1 = (i + 1) as f32 / segs as f32;
+                let a0 = start_ang + span * f0;
+                let a1 = start_ang + span * f1;
+                let alpha = (f1 * f1 * 210.0).round() as u8;
+                painter.line_segment(
+                    [
+                        Pos2::new(orb_center.x + a0.cos() * draw_outer, orb_center.y + a0.sin() * draw_outer),
+                        Pos2::new(orb_center.x + a1.cos() * draw_outer, orb_center.y + a1.sin() * draw_outer),
+                    ],
+                    Stroke::new(1.3_f32, Color32::from_rgba_unmultiplied(244, 247, 252, alpha)),
+                );
+            }
         }
 
-        // Status dot inside orb
-        let state_dot = if is_connected {
-            pal.status_low
-        } else if is_connecting {
-            pal.status_mid
-        } else {
-            pal.status_idle
-        };
-        painter.circle_filled(Pos2::new(orb_center.x, orb_center.y - 18.0), 3.0, state_dot);
+        // Layer 3: Recessed channel
+        painter.circle_filled(
+            orb_center,
+            draw_outer - 1.2,
+            pal.bg_canvas,
+        );
 
-        // State label
+        // Layer 4: Inner frosted disc (dark obsidian center + soft bottom pearl sheen)
+        let inner_base = if pal.is_light {
+            Color32::from_rgba_unmultiplied(244, 246, 250, if is_active { 232 } else { 205 })
+        } else if is_active {
+            Color32::from_rgba_unmultiplied(12, 13, 17, 232)
+        } else {
+            Color32::from_rgba_unmultiplied(9, 9, 13, 236)
+        };
+        painter.circle_filled(orb_center, draw_inner, inner_base);
+
+        // Subtle radial bottom pearl sheen inside the orb (single clipped radial texture, zero stacking)
+        if let Some(tex) = &self.orb_disc_tex {
+            let disc_rect = Rect::from_center_size(orb_center, Vec2::splat(draw_inner * 2.0));
+            let sheen_alpha: f32 = if is_active { 1.0 } else { 0.42 };
+            let sheen_tint = if pal.is_light {
+                Color32::from_rgba_unmultiplied(255, 255, 255, (sheen_alpha * 255.0).round() as u8)
+            } else {
+                Color32::from_rgba_unmultiplied(245, 247, 252, (sheen_alpha * 255.0).round() as u8)
+            };
+            painter.image(
+                tex.id(),
+                disc_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                sheen_tint,
+            );
+        }
+
+        // Crisp inner hairline rim (bright top-edge specular inset)
+        painter.circle_stroke(
+            orb_center,
+            draw_inner,
+            Stroke::new(
+                1.0_f32,
+                if pal.is_light {
+                    Color32::from_rgba_unmultiplied(18, 22, 34, if is_active { 48 } else { 26 })
+                } else if is_active {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 58)
+                } else if hover_t {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 34)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+                },
+            ),
+        );
+
+        // Layer 5: Pure monochrome label + tabular uptime (NO dot inside, NO "Tap to connect"!)
         let orb_label = match snap.connection_state.as_str() {
             "connected" => "Connected",
             "connecting" => "Connecting",
-            "disconnecting" => "Stopping",
-            _ => "Connect",
+            "disconnecting" => "Disconnecting",
+            _ => "Disconnected",
         };
         painter.text(
-            Pos2::new(orb_center.x, orb_center.y + 1.0),
+            Pos2::new(orb_center.x, orb_center.y - 6.0),
             Align2::CENTER_CENTER,
             orb_label,
-            FontId::new(15.0, FontFamily::Proportional),
-            pal.text_primary,
+            FontId::new(16.5, FontFamily::Proportional),
+            if is_active || hover_t {
+                pal.text_primary
+            } else {
+                pal.text_secondary
+            },
         );
 
-        // Tabular uptime or subtle subtitle
         let sub_text = if is_connected {
             format_uptime(snap.uptime_secs)
         } else if is_connecting {
-            "Establishing".to_string()
-        } else if snap.core_state == "starting" {
-            "Starting core".to_string()
+            "Handshaking".to_string()
+        } else if is_disconnecting {
+            "Closing".to_string()
         } else {
-            "Tap to connect".to_string()
+            "Standby".to_string()
         };
         painter.text(
-            Pos2::new(orb_center.x, orb_center.y + 20.0),
+            Pos2::new(orb_center.x, orb_center.y + 16.0),
             Align2::CENTER_CENTER,
             sub_text,
             FontId::new(
-                11.0,
+                if is_connected { 11.5 } else { 10.5 },
                 if is_connected {
                     FontFamily::Monospace
                 } else {
                     FontFamily::Proportional
                 },
             ),
-            pal.text_muted,
+            if is_connected {
+                Color32::from_rgb(0x8A, 0x8A, 0x94)
+            } else {
+                Color32::from_rgb(0x5C, 0x5C, 0x66)
+            },
         );
 
         if orb_resp.clicked() {
@@ -903,18 +974,17 @@ impl AetherApp {
             self.engine.toggle_connection();
         }
 
-        // Bottom Node Selector Pill:  ● <active node>   Auto   <ms>   ⌄
-        let pill_rect = Rect::from_min_max(
-            Pos2::new(rect.left() + 18.0, rect.bottom() - 56.0),
-            Pos2::new(rect.right() - 18.0, rect.bottom() - 16.0),
-        );
+        // Bottom Node Selector Pill (matches v0.2.2 pixel-for-pixel: h=42, mx=20, mb=20, zero border on Auto!)
         let auto_rect = Rect::from_center_size(
-            Pos2::new(pill_rect.right() - 96.0, pill_rect.center().y),
-            Vec2::new(42.0, 22.0),
+            Pos2::new(pill_rect.right() - 88.0, pill_rect.center().y),
+            Vec2::new(48.0, 24.0),
         );
 
         let pill_resp = ui.interact(pill_rect, Id::new("node_selector_pill"), Sense::click());
         let auto_resp = ui.interact(auto_rect, Id::new("node_selector_auto"), Sense::click());
+        if pill_resp.hovered() || auto_resp.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
 
         let pill_bg = if pill_resp.hovered() && !auto_resp.hovered() {
             pal.surface_hover
@@ -925,11 +995,12 @@ impl AetherApp {
             pill_rect,
             CornerRadius::same(10),
             pill_bg,
-            Stroke::new(1.0_f32,
+            Stroke::new(
+                1.0_f32,
                 if pill_resp.hovered() {
-                    pal.border_rim
+                    pal.border_rim_bright
                 } else {
-                    pal.border_hairline
+                    pal.border_rim
                 },
             ),
             StrokeKind::Inside,
@@ -937,70 +1008,74 @@ impl AetherApp {
 
         let active_name = if !snap.active_profile_name.is_empty() {
             snap.active_profile_name.as_str()
+        } else if snap.profiles.is_empty() {
+            "No servers"
         } else {
             "Select server"
         };
         let lat_dot = latency_color(snap.active_latency_ms, &pal);
-        painter.circle_filled(Pos2::new(pill_rect.left() + 14.0, pill_rect.center().y), 3.2, lat_dot);
+        painter.circle_filled(Pos2::new(pill_rect.left() + 14.0, pill_rect.center().y), 2.75, lat_dot);
 
-        let max_name_len = 20;
-        let display_name = truncate_str(active_name, max_name_len);
-        painter.text(
+        // Clip server name cleanly before the Auto button
+        let name_clip = Rect::from_min_max(
+            Pos2::new(pill_rect.left() + 26.0, pill_rect.top()),
+            Pos2::new(auto_rect.left() - 6.0, pill_rect.bottom()),
+        );
+        painter.with_clip_rect(name_clip).text(
             Pos2::new(pill_rect.left() + 26.0, pill_rect.center().y),
             Align2::LEFT_CENTER,
-            display_name,
-            FontId::new(12.0, FontFamily::Proportional),
-            pal.text_primary,
+            active_name,
+            FontId::new(13.5, FontFamily::Proportional),
+            with_alpha(pal.text_primary, if pill_resp.hovered() { 255 } else { 230 }),
         );
 
-        // Auto mini button inside pill
-        painter.rect(
-            auto_rect,
-            CornerRadius::same(6),
+        // Borderless ⚡ Auto button inside pill (matches v0.2.2)
+        if !snap.profiles.is_empty() {
             if auto_resp.hovered() {
-                pal.surface_active
-            } else {
-                Color32::TRANSPARENT
-            },
-            Stroke::new(1.0_f32, pal.border_hairline),
-            StrokeKind::Inside,
-        );
-        painter.text(
-            auto_rect.center(),
-            Align2::CENTER_CENTER,
-            if snap.testing_latency { "..." } else { "Auto" },
-            FontId::new(10.5, FontFamily::Proportional),
-            if auto_resp.hovered() {
-                pal.text_primary
-            } else {
-                pal.text_secondary
-            },
-        );
+                painter.rect_filled(auto_rect, CornerRadius::same(5), pal.surface_active);
+            }
+            painter.text(
+                auto_rect.center(),
+                Align2::CENTER_CENTER,
+                if snap.testing_latency { "..." } else { "⚡ Auto" },
+                FontId::new(10.5, FontFamily::Proportional),
+                if auto_resp.hovered() {
+                    pal.text_primary
+                } else {
+                    pal.text_muted
+                },
+            );
+        }
 
-        // Latency readout + chevron
+        // Latency readout + thin chevron
         let ms_text = match snap.active_latency_ms {
-            Some(ms) if ms > 0 => format!("{ms} ms"),
+            Some(ms) if ms > 0 => format!("{ms}ms"),
+            _ if snap.profiles.is_empty() => "Import".to_string(),
             _ => "—".to_string(),
         };
         painter.text(
             Pos2::new(pill_rect.right() - 28.0, pill_rect.center().y),
             Align2::RIGHT_CENTER,
             ms_text,
-            FontId::new(10.5, FontFamily::Monospace),
-            pal.text_muted,
+            FontId::new(12.0, FontFamily::Proportional),
+            pal.text_secondary,
         );
-        // Subtle chevron
-        let ch = Pos2::new(pill_rect.right() - 14.0, pill_rect.center().y);
+        let ch = Pos2::new(pill_rect.right() - 15.0, pill_rect.center().y);
+        let ch_col = if pill_resp.hovered() {
+            pal.text_primary
+        } else {
+            pal.text_muted
+        };
         painter.line_segment(
             [Pos2::new(ch.x - 3.5, ch.y - 1.5), Pos2::new(ch.x, ch.y + 2.0)],
-            Stroke::new(1.2_f32, pal.text_muted),
+            Stroke::new(1.25_f32, ch_col),
         );
         painter.line_segment(
             [Pos2::new(ch.x, ch.y + 2.0), Pos2::new(ch.x + 3.5, ch.y - 1.5)],
-            Stroke::new(1.2_f32, pal.text_muted),
+            Stroke::new(1.25_f32, ch_col),
         );
 
-        if auto_resp.clicked() {
+        if auto_resp.clicked() && !snap.profiles.is_empty() {
             self.engine.auto_best();
         } else if pill_resp.clicked() {
             self.active_tab = ProTab::Nodes;
@@ -1009,22 +1084,25 @@ impl AetherApp {
     }
 
     // -------------------------------------------------------------------------
-    // Right Pane (600px, Pro Mode)
+    // Right Pane (600px, pure #060608 borderless Pro Mode matching v0.2.2)
     // -------------------------------------------------------------------------
 
     fn draw_pro_pane(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: ThemePalette, snap: &EngineSnapshot, rect: Rect) {
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::ZERO, pal.bg_studio);
+        painter.rect_filled(rect, CornerRadius::ZERO, pal.bg_canvas);
         painter.line_segment(
             [Pos2::new(rect.left() + 0.5, rect.top()), Pos2::new(rect.left() + 0.5, rect.bottom())],
             Stroke::new(1.0_f32, pal.border_hairline),
         );
 
-        let inner = rect.shrink2(Vec2::new(18.0, 0.0));
+        let inner = Rect::from_min_max(
+            Pos2::new(rect.left() + 24.0, rect.top() + TITLEBAR_HEIGHT),
+            Pos2::new(rect.right() - 24.0, rect.bottom() - 44.0),
+        );
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
 
-        // Hairline bottom-underline tab bar
-        let tab_bar_h = 40.0;
+        // 48px underline tab bar matching v0.2.2
+        let tab_bar_h = 48.0;
         let (tb_rect, _) =
             child.allocate_exact_size(Vec2::new(inner.width(), tab_bar_h), Sense::hover());
         child.painter().line_segment(
@@ -1038,14 +1116,18 @@ impl AetherApp {
         let mut tx = tb_rect.left();
         for tab in ProTab::ALL {
             let label = tab.label();
+            let font = FontId::new(12.5, FontFamily::Proportional);
             let galley = child.painter().layout_no_wrap(
                 label.to_string(),
-                FontId::new(12.0, FontFamily::Proportional),
+                font.clone(),
                 pal.text_primary,
             );
-            let w = galley.size().x + 14.0;
+            let w = galley.size().x;
             let r = Rect::from_min_max(Pos2::new(tx, tb_rect.top()), Pos2::new(tx + w, tb_rect.bottom()));
             let resp = child.interact(r, Id::new(("pro_tab", label)), Sense::click());
+            if resp.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
             let active = self.active_tab == tab;
             let col = if active {
                 pal.text_primary
@@ -1055,17 +1137,17 @@ impl AetherApp {
                 pal.text_muted
             };
             child.painter().text(
-                r.center(),
-                Align2::CENTER_CENTER,
+                Pos2::new(r.left(), r.center().y),
+                Align2::LEFT_CENTER,
                 label,
-                FontId::new(12.0, FontFamily::Proportional),
+                font,
                 col,
             );
             if active {
                 child.painter().line_segment(
                     [
-                        Pos2::new(r.left() + 4.0, r.bottom() - 1.0),
-                        Pos2::new(r.right() - 4.0, r.bottom() - 1.0),
+                        Pos2::new(r.left(), r.bottom() - 1.0),
+                        Pos2::new(r.right(), r.bottom() - 1.0),
                     ],
                     Stroke::new(1.5_f32, pal.text_primary),
                 );
@@ -1073,81 +1155,83 @@ impl AetherApp {
             if resp.clicked() {
                 self.active_tab = tab;
             }
-            tx += w + 8.0;
+            tx += w + 20.0;
         }
 
-        child.add_space(10.0);
-
         let body_rect = Rect::from_min_max(
-            Pos2::new(inner.left(), tb_rect.bottom() + 10.0),
-            Pos2::new(inner.right(), rect.bottom() - 10.0),
+            Pos2::new(inner.left(), tb_rect.bottom() + 12.0),
+            Pos2::new(inner.right(), inner.bottom()),
         );
         let mut body = ui.new_child(egui::UiBuilder::new().max_rect(body_rect));
 
         match self.active_tab {
-            ProTab::Nodes => self.draw_nodes_tab(&mut body, pal, snap),
+            ProTab::Nodes => self.draw_nodes_tab(ctx, &mut body, pal, snap),
             ProTab::Routing => self.draw_routing_tab(&mut body, pal, snap),
             ProTab::Subscriptions => self.draw_subscriptions_tab(&mut body, pal, snap),
             ProTab::Logs => self.draw_logs_tab(&mut body, pal, snap),
             ProTab::Appearance => self.draw_appearance_tab(ctx, &mut body, pal),
             ProTab::Settings => self.draw_settings_tab(ctx, &mut body, pal, snap),
         }
+
+        // Whisper-thin floating telemetry footer in right pane ONLY (zero divider line, matches v0.2.2)
+        let foot_rect = Rect::from_min_max(
+            Pos2::new(rect.left() + 24.0, rect.bottom() - 44.0),
+            Pos2::new(rect.right() - 28.0, rect.bottom()),
+        );
+        self.draw_pro_footer(ui, pal, snap, foot_rect);
     }
 
-    fn draw_nodes_tab(&mut self, ui: &mut egui::Ui, pal: ThemePalette, snap: &EngineSnapshot) {
-        // Header actions
+    fn draw_nodes_tab(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: ThemePalette, snap: &EngineSnapshot) {
+        // Minimal borderless header row matching v0.2.2: "28 servers"   Автолучший   Тест пинга
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(format!("{} servers", snap.profiles.len()))
-                    .size(12.5)
-                    .color(pal.text_secondary),
+                    .size(11.5)
+                    .color(pal.text_muted),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let test_lbl = if snap.testing_latency {
-                    "Testing..."
+                    "Тест..."
                 } else {
-                    "Test Latency"
+                    "Тест пинга"
                 };
-                if ghost_button(ui, &pal, test_lbl, !snap.testing_latency).clicked() {
+                if text_action(ui, &pal, test_lbl, !snap.testing_latency, false).clicked() {
                     self.engine.test_latency();
                 }
-                ui.add_space(6.0);
-                if ghost_button(ui, &pal, "Auto Best", !snap.testing_latency).clicked() {
+                ui.add_space(16.0);
+                if text_action(ui, &pal, "Автолучший", !snap.testing_latency, true).clicked() {
                     self.engine.auto_best();
+                }
+                ui.add_space(16.0);
+                let imp_lbl = if self.import_open { "Закрыть" } else { "+ Импорт" };
+                if text_action(ui, &pal, imp_lbl, true, false).clicked() {
+                    self.import_open = !self.import_open;
                 }
             });
         });
 
-        ui.add_space(8.0);
-
-        // Inline + Import URI box
-        ui.horizontal(|ui| {
-            let input_w = (ui.available_width() - 88.0).max(160.0);
-            let resp = ui.add_sized(
-                Vec2::new(input_w, 28.0),
-                egui::TextEdit::singleline(&mut self.uri_input)
-                    .hint_text("+ Import URI (vless://, vmess://, trojan://, https://...)"),
-            );
-            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ghost_button(ui, &pal, "Import", !self.uri_input.trim().is_empty()).clicked() || enter {
-                let uri = std::mem::take(&mut self.uri_input);
-                if !uri.trim().is_empty() {
-                    self.engine.import_uri(uri);
+        // Collapsible import URI row (hidden by default so server list matches v0.2.2's airy simplicity)
+        if self.import_open {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let input_w = (ui.available_width() - 88.0).max(160.0);
+                let resp = ui.add_sized(
+                    Vec2::new(input_w, 30.0),
+                    egui::TextEdit::singleline(&mut self.uri_input)
+                        .hint_text("vless://, vmess://, trojan://, hysteria2://, https://..."),
+                );
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ghost_button(ui, &pal, "Импорт", !self.uri_input.trim().is_empty()).clicked() || enter {
+                    let uri = std::mem::take(&mut self.uri_input);
+                    if !uri.trim().is_empty() {
+                        self.engine.import_uri(uri);
+                        self.import_open = false;
+                    }
                 }
-            }
-        });
+            });
+        }
 
-        ui.add_space(6.0);
-
-        // Optional lightweight filter
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                Vec2::new(ui.available_width(), 24.0),
-                egui::TextEdit::singleline(&mut self.node_filter).hint_text("Filter nodes..."),
-            );
-        });
-
-        ui.add_space(8.0);
+        ui.add_space(10.0);
 
         // Sort favorites first, preserve every single node (never hide/remove junk/info rows!)
         let filter_lower = self.node_filter.trim().to_lowercase();
@@ -1167,11 +1251,17 @@ impl AetherApp {
         profiles.sort_by_key(|p| !self.theme.is_favorite(p.id));
 
         if profiles.is_empty() {
-            ui.add_space(28.0);
+            ui.add_space(64.0);
             ui.vertical_centered(|ui| {
                 ui.label(
-                    egui::RichText::new("No nodes match. Import a URI or subscription above.")
-                        .size(12.0)
+                    egui::RichText::new("Нет серверов")
+                        .size(13.5)
+                        .color(pal.text_secondary),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("Нажмите «+ Импорт», чтобы добавить ссылку или подписку")
+                        .size(11.5)
                         .color(pal.text_muted),
                 );
             });
@@ -1188,89 +1278,95 @@ impl AetherApp {
                 for p in profiles {
                     let is_active = snap.active_profile_id == Some(p.id);
                     let is_fav = self.theme.is_favorite(p.id);
-                    let row_h = 34.0;
+                    let row_h = 46.0;
                     let (row_rect, row_resp) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), row_h),
                         Sense::click(),
                     );
+                    if row_resp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
                     let star_rect = Rect::from_center_size(
-                        Pos2::new(row_rect.left() + 14.0, row_rect.center().y),
+                        Pos2::new(row_rect.left() + 332.0, row_rect.center().y),
                         Vec2::new(22.0, 22.0),
                     );
                     let star_resp =
                         ui.interact(star_rect, Id::new(("fav_star", p.id)), Sense::click());
 
                     let painter = ui.painter();
-                    if is_active {
-                        painter.rect_filled(row_rect, CornerRadius::same(6), pal.surface_active);
-                    } else if row_resp.hovered() {
-                        painter.rect_filled(row_rect, CornerRadius::same(6), pal.surface_hover);
+                    if is_active || row_resp.hovered() {
+                        painter.rect_filled(
+                            row_rect,
+                            CornerRadius::same(8),
+                            if is_active {
+                                pal.surface_hover
+                            } else {
+                                pal.surface_glass
+                            },
+                        );
                     }
-                    painter.line_segment(
-                        [
-                            Pos2::new(row_rect.left() + 8.0, row_rect.bottom() - 0.5),
-                            Pos2::new(row_rect.right() - 8.0, row_rect.bottom() - 0.5),
-                        ],
-                        Stroke::new(0.5_f32, pal.border_hairline),
-                    );
 
-                    // Favorite star
-                    painter.text(
-                        star_rect.center(),
-                        Align2::CENTER_CENTER,
-                        if is_fav { "★" } else { "☆" },
-                        FontId::new(12.5, FontFamily::Proportional),
-                        if is_fav {
-                            pal.status_mid
-                        } else if star_resp.hovered() {
-                            pal.text_secondary
-                        } else {
-                            pal.text_dim
-                        },
-                    );
-
-                    // Latency color dot
+                    // 5px latency dot
                     painter.circle_filled(
-                        Pos2::new(row_rect.left() + 34.0, row_rect.center().y),
-                        3.0,
+                        Pos2::new(row_rect.left() + 10.0, row_rect.center().y),
+                        2.5,
                         latency_color(p.latency_ms, &pal),
                     );
 
-                    // Name
-                    let name_text = truncate_str(&p.name, 42);
-                    painter.text(
-                        Pos2::new(row_rect.left() + 46.0, row_rect.center().y),
+                    // Node name (13.5px crisp Segoe UI, clipped cleanly before protocol column)
+                    let name_clip = Rect::from_min_max(
+                        Pos2::new(row_rect.left() + 24.0, row_rect.top()),
+                        Pos2::new(row_rect.left() + 278.0, row_rect.bottom()),
+                    );
+                    painter.with_clip_rect(name_clip).text(
+                        Pos2::new(row_rect.left() + 24.0, row_rect.center().y),
                         Align2::LEFT_CENTER,
-                        name_text,
-                        FontId::new(12.0, FontFamily::Proportional),
-                        if is_active {
+                        &p.name,
+                        FontId::new(13.5, FontFamily::Proportional),
+                        if is_active || row_resp.hovered() {
                             pal.text_primary
                         } else {
-                            pal.text_secondary
+                            Color32::from_rgb(0xDC, 0xDC, 0xE2)
                         },
                     );
 
-                    // Protocol tag
-                    let proto = p.protocol.to_uppercase();
+                    // Uppercase micro protocol tag aligned in clean column (matches v0.2.2)
                     painter.text(
-                        Pos2::new(row_rect.right() - 68.0, row_rect.center().y),
-                        Align2::RIGHT_CENTER,
-                        proto,
-                        FontId::new(9.5, FontFamily::Monospace),
-                        pal.text_dim,
+                        Pos2::new(row_rect.left() + 286.0, row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        p.protocol.to_uppercase(),
+                        FontId::new(10.0, FontFamily::Proportional),
+                        Color32::from_rgb(0x66, 0x66, 0x70),
                     );
 
-                    // Latency ms
+                    // Favorite star — shown ONLY when favorited or hovering row (matches v0.2.2 restraint!)
+                    if is_fav || row_resp.hovered() || star_resp.hovered() {
+                        painter.text(
+                            star_rect.center(),
+                            Align2::CENTER_CENTER,
+                            if is_fav { "★" } else { "☆" },
+                            FontId::new(12.0, FontFamily::Proportional),
+                            if is_fav {
+                                pal.text_primary
+                            } else if star_resp.hovered() {
+                                pal.text_primary
+                            } else {
+                                pal.text_muted
+                            },
+                        );
+                    }
+
+                    // Right-aligned tabular latency
                     let ms = match p.latency_ms {
-                        Some(ms) if ms > 0 => format!("{ms} ms"),
+                        Some(ms) if ms > 0 => format!("{ms}ms"),
                         _ => "—".to_string(),
                     };
                     painter.text(
-                        Pos2::new(row_rect.right() - 10.0, row_rect.center().y),
+                        Pos2::new(row_rect.right() - 8.0, row_rect.center().y),
                         Align2::RIGHT_CENTER,
                         ms,
-                        FontId::new(11.0, FontFamily::Monospace),
-                        latency_color(p.latency_ms, &pal),
+                        FontId::new(12.5, FontFamily::Proportional),
+                        Color32::from_rgb(0x8E, 0x8E, 0x98),
                     );
 
                     if star_resp.clicked() {
@@ -1834,24 +1930,14 @@ impl AetherApp {
     }
 
     // -------------------------------------------------------------------------
-    // Bottom Telemetry Footer (28px)
+    // Floating Pro-Pane Telemetry Footer (44px, right pane ONLY, zero border)
     // -------------------------------------------------------------------------
 
-    fn draw_footer(&mut self, ui: &mut egui::Ui, pal: ThemePalette, snap: &EngineSnapshot) {
-        let (foot_rect, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), FOOTER_HEIGHT), Sense::hover());
+    fn draw_pro_footer(&mut self, ui: &mut egui::Ui, pal: ThemePalette, snap: &EngineSnapshot, foot_rect: Rect) {
         let painter = ui.painter();
-        painter.rect_filled(foot_rect, CornerRadius::ZERO, pal.bg_canvas);
-        painter.line_segment(
-            [
-                Pos2::new(foot_rect.left(), foot_rect.top() + 0.5),
-                Pos2::new(foot_rect.right(), foot_rect.top() + 0.5),
-            ],
-            Stroke::new(1.0_f32, pal.border_hairline),
-        );
 
         let left_text = if let Some(notice) = &snap.notice {
-            truncate_str(notice, if self.pro_expanded { 78 } else { 24 })
+            truncate_str(notice, 52)
         } else if snap.core_state == "failed" {
             "Core error".to_string()
         } else if snap.core_state == "starting" {
@@ -1862,20 +1948,16 @@ impl AetherApp {
 
         if !left_text.is_empty() {
             let notice_rect = Rect::from_min_max(
-                Pos2::new(foot_rect.left() + 14.0, foot_rect.top()),
+                foot_rect.min,
                 Pos2::new(foot_rect.center().x + 40.0, foot_rect.bottom()),
             );
             let n_resp = ui.interact(notice_rect, Id::new("footer_notice"), Sense::click());
             painter.text(
-                Pos2::new(foot_rect.left() + 14.0, foot_rect.center().y),
+                Pos2::new(foot_rect.left(), foot_rect.center().y),
                 Align2::LEFT_CENTER,
                 left_text,
-                FontId::new(10.5, FontFamily::Proportional),
-                if snap.notice.is_some() {
-                    pal.text_secondary
-                } else {
-                    pal.text_dim
-                },
+                FontId::new(11.0, FontFamily::Proportional),
+                pal.text_muted,
             );
             if n_resp.clicked() && snap.notice.is_some() {
                 self.engine.clean_notice();
@@ -1889,17 +1971,36 @@ impl AetherApp {
         } else {
             "DIRECT"
         };
-        let telemetry = format!(
-            "↓ {:.1} MB/s  ↑ {:.1} MB/s  {mode_badge}",
+        let speed_text = format!(
+            "↓ {:.1} MB/s    ↑ {:.1} MB/s",
             snap.down_bps as f64 / (1024.0 * 1024.0),
             snap.up_bps as f64 / (1024.0 * 1024.0),
         );
+        let badge_w = painter
+            .layout_no_wrap(
+                mode_badge.to_string(),
+                FontId::new(11.0, FontFamily::Proportional),
+                pal.text_primary,
+            )
+            .size()
+            .x;
         painter.text(
-            Pos2::new(foot_rect.right() - 14.0, foot_rect.center().y),
+            Pos2::new(foot_rect.right(), foot_rect.center().y),
             Align2::RIGHT_CENTER,
-            telemetry,
-            FontId::new(10.0, FontFamily::Monospace),
-            pal.text_muted,
+            mode_badge,
+            FontId::new(11.0, FontFamily::Proportional),
+            if snap.tun_enabled || snap.sysproxy_enabled {
+                pal.text_primary
+            } else {
+                pal.text_muted
+            },
+        );
+        painter.text(
+            Pos2::new(foot_rect.right() - badge_w - 18.0, foot_rect.center().y),
+            Align2::RIGHT_CENTER,
+            speed_text,
+            FontId::new(11.5, FontFamily::Proportional),
+            pal.text_secondary,
         );
     }
 }
@@ -1923,37 +2024,29 @@ impl eframe::App for AetherApp {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
 
                 let full = ui.max_rect();
-                self.draw_titlebar(ctx, ui, pal, &snap);
+                let _ = ui.allocate_exact_size(full.size(), Sense::hover());
 
-                let content_rect = Rect::from_min_max(
-                    Pos2::new(full.left(), full.top() + TITLEBAR_HEIGHT),
-                    Pos2::new(full.right(), full.bottom() - FOOTER_HEIGHT),
-                );
-                let _ = ui.allocate_exact_size(content_rect.size(), Sense::hover());
-
+                // Left pane spans FULL height (0..580) seamlessly behind floating Titlebar/Orb/Pill
                 let left_rect = Rect::from_min_max(
-                    content_rect.min,
-                    Pos2::new(
-                        (content_rect.left() + COMPACT_WIDTH).min(content_rect.right()),
-                        content_rect.bottom(),
-                    ),
+                    full.min,
+                    Pos2::new((full.left() + COMPACT_WIDTH).min(full.right()), full.bottom()),
                 );
                 self.draw_left_pane(ctx, ui, pal, &snap, left_rect);
 
-                if self.pro_expanded && content_rect.width() > COMPACT_WIDTH + 20.0 {
+                // Right Pro pane spans FULL height (0..580) in pure #060608
+                if self.pro_expanded && full.width() > COMPACT_WIDTH + 20.0 {
                     let right_rect = Rect::from_min_max(
-                        Pos2::new(left_rect.right(), content_rect.top()),
-                        Pos2::new(
-                            (left_rect.right() + PRO_WIDTH).min(content_rect.right()),
-                            content_rect.bottom(),
-                        ),
+                        Pos2::new(left_rect.right(), full.top()),
+                        Pos2::new((left_rect.right() + PRO_WIDTH).min(full.right()), full.bottom()),
                     );
                     self.draw_pro_pane(ctx, ui, pal, &snap, right_rect);
                 }
 
-                self.draw_footer(ui, pal, &snap);
+                // Floating 38px Titlebar overlaid seamlessly across the top
+                let bar_rect = Rect::from_min_max(full.min, Pos2::new(full.right(), full.top() + TITLEBAR_HEIGHT));
+                self.draw_titlebar(ctx, ui, pal, &snap, bar_rect);
 
-                // Crisp 1px outer hairline frame for frameless window definition
+                // Subtle 1px outer hairline frame
                 ui.painter().rect_stroke(
                     full.shrink(0.5),
                     CornerRadius::ZERO,
@@ -1968,6 +2061,158 @@ impl eframe::App for AetherApp {
     fn on_exit(&mut self) {
         self.shutdown_once();
     }
+}
+
+fn setup_windows_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+
+    let read_win_font = |name: &str| -> Option<egui::FontData> {
+        let path = format!(r"C:\Windows\Fonts\{name}");
+        std::fs::read(&path).ok().map(egui::FontData::from_owned)
+    };
+
+    if let Some(segoe) = read_win_font("segoeui.ttf") {
+        fonts.font_data.insert("segoe_ui".to_owned(), Arc::new(segoe));
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, "segoe_ui".to_owned());
+    }
+
+    if let Some(segoe_sb) = read_win_font("seguisb.ttf") {
+        fonts
+            .font_data
+            .insert("segoe_sb".to_owned(), Arc::new(segoe_sb));
+        fonts
+            .families
+            .insert(FontFamily::Name("semibold".into()), vec!["segoe_sb".to_owned()]);
+    } else {
+        fonts
+            .families
+            .insert(FontFamily::Name("semibold".into()), vec!["segoe_ui".to_owned()]);
+    }
+
+    if let Some(consolas) = read_win_font("consola.ttf") {
+        fonts
+            .font_data
+            .insert("consolas".to_owned(), Arc::new(consolas));
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .insert(0, "consolas".to_owned());
+    }
+
+    if let Some(emoji) = read_win_font("seguiemj.ttf") {
+        fonts.font_data.insert("segoe_emoji".to_owned(), Arc::new(emoji));
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .push("segoe_emoji".to_owned());
+    }
+
+    ctx.set_fonts(fonts);
+}
+
+fn make_radial_texture(
+    ctx: &egui::Context,
+    name: &str,
+    size: usize,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    falloff: impl Fn(f32) -> f32,
+) -> egui::TextureHandle {
+    let mut pixels = vec![Color32::TRANSPARENT; size * size];
+    let inv = 1.0 / (size as f32);
+    for y in 0..size {
+        for x in 0..size {
+            let u = (x as f32 + 0.5) * inv;
+            let v = (y as f32 + 0.5) * inv;
+            // For inner disc texture (radius > 0.5? actually check name), mask to circle
+            let dx_c = u - 0.5;
+            let dy_c = v - 0.5;
+            let dist_center = (dx_c * dx_c + dy_c * dy_c).sqrt();
+            if name == "orb_disc" && dist_center > 0.495 {
+                continue;
+            }
+            let dx = u - cx;
+            let dy = v - cy;
+            let t = ((dx * dx + dy * dy).sqrt() / radius).clamp(0.0, 1.0);
+            let a = (falloff(t).clamp(0.0, 1.0) * 255.0).round() as u8;
+            if a > 0 {
+                pixels[y * size + x] = Color32::from_rgba_unmultiplied(255, 255, 255, a);
+            }
+        }
+    }
+    let img = egui::ColorImage {
+        size: [size, size],
+        pixels,
+    };
+    ctx.load_texture(name, img, egui::TextureOptions::LINEAR)
+}
+
+fn draw_specular_ring(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    stroke_w: f32,
+    bright: bool,
+    is_light: bool,
+) {
+    let segs = 72;
+    for i in 0..segs {
+        let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let a1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+        let amid = 0.5 * (a0 + a1);
+        // sin(amid) = -1 at top (12 o'clock), +1 at bottom (6 o'clock)
+        let top_factor = ((-amid.sin()) * 0.5 + 0.5).powf(2.2);
+        let bottom_bounce = (amid.sin().max(0.0)).powf(3.0) * 0.32;
+        let alpha = if bright {
+            (0.10 + top_factor * 0.78 + bottom_bounce).clamp(0.08, 0.92)
+        } else {
+            (0.06 + top_factor * 0.28 + bottom_bounce * 0.45).clamp(0.05, 0.38)
+        };
+        let col = if is_light {
+            Color32::from_rgba_unmultiplied(18, 22, 34, (alpha * 165.0).round() as u8)
+        } else {
+            Color32::from_rgba_unmultiplied(245, 247, 250, (alpha * 255.0).round() as u8)
+        };
+        painter.line_segment(
+            [
+                Pos2::new(center.x + a0.cos() * radius, center.y + a0.sin() * radius),
+                Pos2::new(center.x + a1.cos() * radius, center.y + a1.sin() * radius),
+            ],
+            Stroke::new(stroke_w, col),
+        );
+    }
+}
+
+fn text_action(
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    label: &str,
+    enabled: bool,
+    primary: bool,
+) -> egui::Response {
+    let color = if !enabled {
+        pal.text_dim
+    } else if primary {
+        pal.text_primary
+    } else {
+        pal.text_secondary
+    };
+    let resp = ui.add_enabled(
+        enabled,
+        egui::Label::new(egui::RichText::new(label).size(12.0).color(color))
+            .sense(Sense::click()),
+    );
+    if resp.hovered() && enabled {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
 }
 
 // -----------------------------------------------------------------------------

@@ -30,74 +30,59 @@ const THRONE_ZIP_URL: &str =
 const UNINSTALL_REG_SUBKEY: &str =
     "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Aether";
 const RUN_REG_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const USER_AGENT: &str = "Aether-Installer/0.3.0";
+const USER_AGENT: &str = "Aether-Installer/0.3.2";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edition {
     Web,
-    Native,
     Lite,
 }
 
 impl Edition {
-    pub const ALL: [Edition; 3] = [Edition::Web, Edition::Native, Edition::Lite];
+    pub const ALL: [Edition; 2] = [Edition::Web, Edition::Lite];
 
     pub fn id(self) -> &'static str {
         match self {
             Edition::Web => "web",
-            Edition::Native => "native",
             Edition::Lite => "lite",
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Edition::Web => "Aether Web",
-            Edition::Native => "Aether Native",
+            Edition::Web => "Aether",
             Edition::Lite => "Aether Lite",
-        }
-    }
-
-    pub fn subtitle(self) -> &'static str {
-        match self {
-            Edition::Web => "Tauri v2 · WebGL2",
-            Edition::Native => "Pure Rust · wgpu",
-            Edition::Lite => "Pure Win32 · GDI",
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Edition::Web => "Full studio shaders, Mica/Acrylic, QR, charts, themes.",
-            Edition::Native => "All glass visuals in WGSL. Zero WebView2, silky 120 FPS.",
-            Edition::Lite => "Instant start, 0% GPU, built for battery & low-end PCs.",
+            Edition::Web => "Full glass shaders, themes, routing, QR, speedtest & auto-updates.",
+            Edition::Lite => "Pure Win32. Instant launch, ~3 MB RAM, 0% GPU.",
         }
     }
 
     pub fn badge(self) -> &'static str {
         match self {
-            Edition::Web => "~180 MB RAM · Full UX",
-            Edition::Native => "~30 MB RAM · 0 WebView",
-            Edition::Lite => "~10 MB RAM · 0% GPU",
+            Edition::Web => "Recommended · Full UX",
+            Edition::Lite => "1.76 MB · ~3 MB RAM",
         }
     }
 
     pub fn exe_name(self) -> &'static str {
         match self {
             Edition::Web => "Aether.exe",
-            Edition::Native => "aether-native.exe",
             Edition::Lite => "aether-lite.exe",
         }
     }
 
     pub fn needs_throne_binaries(self) -> bool {
-        !matches!(self, Edition::Web)
+        matches!(self, Edition::Lite)
     }
 
     pub fn from_arg(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
-            "web" => Some(Edition::Web),
-            "native" => Some(Edition::Native),
+            "web" | "full" | "aether" => Some(Edition::Web),
             "lite" => Some(Edition::Lite),
             _ => None,
         }
@@ -332,7 +317,7 @@ fn candidate_search_dirs() -> Vec<PathBuf> {
 pub fn detect_local_edition(edition: Edition) -> Option<PathBuf> {
     let dirs = candidate_search_dirs();
     match edition {
-        Edition::Native | Edition::Lite => {
+        Edition::Lite => {
             let target = edition.exe_name();
             for dir in dirs {
                 let p = dir.join(target);
@@ -930,7 +915,7 @@ async fn run_install(
                 .find(|p| !p.as_os_str().is_empty() && p.is_file())
                 .unwrap_or_else(|| opts.install_dir.join("Aether.exe"))
         }
-        Edition::Native | Edition::Lite => {
+        Edition::Lite => {
             let dest_exe = opts.install_dir.join(opts.edition.exe_name());
             if let Some(local) = detect_local_edition(opts.edition) {
                 update_progress(

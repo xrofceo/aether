@@ -22,7 +22,7 @@ struct Uniforms {
     brightness: f32,    // [0.45, 1.5]
     is_light: f32,      // 0.0 dark theme, 1.0 light theme
     speed: f32,         // motion speed multiplier (tracked on CPU, included for layout parity)
-    _pad: f32,
+    is_srgb: f32,       // 1.0 when target swapchain is sRGB (converts sRGB shader output -> linear)
     tint_color: vec4<f32>, // xyz = normalized RGB, w unused
     bg_color: vec4<f32>,   // xyz = normalized RGB, w unused
 };
@@ -513,7 +513,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // ── State choreography ──
     let energy = clamp(u.energy, 0.0, 1.0);
-    var state_lum = mix(0.40, 1.0, smoothstep(0.10, 0.95, energy)) * u.brightness;
+    var state_lum = mix(0.84, 1.18, smoothstep(0.08, 0.92, energy)) * u.brightness;
     if (is_aurora) {
         state_lum *= 0.86 + 0.34 * traffic;
     }
@@ -705,11 +705,23 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             0.0,
             0.82,
         );
-        return vec4<f32>(light_color * light_alpha, light_alpha);
+        let out_c = select(light_color, srgb_to_linear(light_color), u.is_srgb > 0.5);
+        return vec4<f32>(out_c * light_alpha, light_alpha);
     }
 
-    // Dark theme: premultiplied alpha output
+    // Dark theme: premultiplied alpha output (converted to linear for sRGB swapchains
+    // so obsidian glass stays razor-sharp instead of washing out to muddy gray).
     let dither = (hash12(in.clip_pos.xy + fract(u.time) * 37.0) - 0.5) / 255.0;
-    let premul = max(col * mask + dither * mask, vec3<f32>(0.0));
-    return vec4<f32>(premul, alpha);
+    let premul_srgb = max(col * mask + dither * mask, vec3<f32>(0.0));
+    if (u.is_srgb > 0.5 && alpha > 0.0005) {
+        let straight = clamp(premul_srgb / alpha, vec3<f32>(0.0), vec3<f32>(1.0));
+        return vec4<f32>(srgb_to_linear(straight) * alpha, alpha);
+    }
+    return vec4<f32>(premul_srgb, alpha);
+}
+
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(lo, hi, c > vec3<f32>(0.04045));
 }

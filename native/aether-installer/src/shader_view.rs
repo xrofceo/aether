@@ -92,7 +92,7 @@ impl Default for GlassUniformParams {
 
 impl GlassUniformParams {
     /// Serializes the struct into the exact 96-byte little-endian WGSL uniform layout.
-    pub fn to_wgsl_bytes(&self, pass_mode: f32) -> [u8; UNIFORM_SIZE_BYTES] {
+    pub fn to_wgsl_bytes(&self, pass_mode: f32, is_srgb: bool) -> [u8; UNIFORM_SIZE_BYTES] {
         let mut out = [0u8; UNIFORM_SIZE_BYTES];
         let mut write = |offset: usize, v: f32| {
             out[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
@@ -116,7 +116,7 @@ impl GlassUniformParams {
         write(48, self.brightness);
         write(52, self.is_light);
         write(56, self.speed);
-        write(60, 0.0); // _pad
+        write(60, if is_srgb { 1.0 } else { 0.0 }); // is_srgb
         // tint_color: vec4<f32> (64..80)
         write(64, self.tint_color[0]);
         write(68, self.tint_color[1]);
@@ -390,8 +390,9 @@ impl egui_wgpu::CallbackTrait for GlassPaintCallback {
         }
 
         if let Some(res) = callback_resources.get::<GlassGpuResources>() {
-            let back_bytes = self.params.to_wgsl_bytes(0.0);
-            let front_bytes = self.params.to_wgsl_bytes(1.0);
+            let is_srgb = self.target_format.is_srgb();
+            let back_bytes = self.params.to_wgsl_bytes(0.0, is_srgb);
+            let front_bytes = self.params.to_wgsl_bytes(1.0, is_srgb);
             queue.write_buffer(&res.back_uniform_buffer, 0, &back_bytes);
             queue.write_buffer(&res.front_uniform_buffer, 0, &front_bytes);
         }

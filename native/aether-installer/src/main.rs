@@ -47,25 +47,18 @@ enum ViewMode {
 fn edition_visual(edition: Edition) -> (f32, [f32; 3], Color32, &'static str, &'static str) {
     match edition {
         Edition::Web => (
-            0.0, // Liquid Glass
-            [0.49, 0.83, 0.99],
-            Color32::from_rgb(0x7D, 0xD3, 0xFC),
-            "~180 MB",
-            "WebGL2 · Full UX",
-        ),
-        Edition::Native => (
-            3.0, // Obsidian Knot
+            3.0, // Obsidian Knot (matches user's signature running Aether look!)
             [0.86, 0.91, 0.98],
-            Color32::from_rgb(0xDC, 0xE8, 0xF8),
-            "~30 MB*",
-            "Pure Rust · wgpu",
+            Color32::from_rgb(0xE8, 0xEE, 0xF5),
+            "Full UX",
+            "WebGL2 · Themes · Routing · QR",
         ),
         Edition::Lite => (
             5.0, // Glass Horizon
             [0.31, 0.66, 0.52],
             Color32::from_rgb(0x4E, 0xA8, 0x85),
-            "~3 MB",
-            "Win32 GDI · 0% GPU",
+            "~3 MB RAM",
+            "Pure Win32 · 0% GPU",
         ),
     }
 }
@@ -120,7 +113,7 @@ struct InstallerApp {
     uninstall_dir: Option<PathBuf>,
     view: ViewMode,
     progress: Arc<Mutex<InstallProgress>>,
-    local_available: [bool; 3],
+    local_available: [bool; 2],
 
     // Animation state
     start_time: Instant,
@@ -129,7 +122,7 @@ struct InstallerApp {
     pulse: f32,
     smooth_tint: [f32; 3],
     smooth_accent: Color32,
-    card_anim: [f32; 3],
+    card_anim: [f32; 2],
     smooth_progress: f32,
     pointer: [f32; 2],
     last_error: String,
@@ -139,7 +132,9 @@ struct InstallerApp {
 
 impl InstallerApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut selected = Edition::Native;
+        setup_windows_fonts(&cc.egui_ctx);
+
+        let mut selected = Edition::Web;
         let mut scope = InstallScope::PerUser;
         let mut is_uninstall = false;
 
@@ -185,7 +180,6 @@ impl InstallerApp {
 
         let local_available = [
             detect_local_edition(Edition::Web).is_some(),
-            detect_local_edition(Edition::Native).is_some(),
             detect_local_edition(Edition::Lite).is_some(),
         ];
 
@@ -196,7 +190,7 @@ impl InstallerApp {
             None
         };
 
-        let mut card_anim = [0.0; 3];
+        let mut card_anim = [0.0; 2];
         card_anim[selected as usize] = 1.0;
 
         let brand_icon = image::load_from_memory(include_bytes!("../../../src-tauri/icons/128x128.png"))
@@ -412,7 +406,7 @@ impl eframe::App for InstallerApp {
                         Pos2::new(left_rect.max.x, full_rect.min.y),
                         Pos2::new(left_rect.max.x, full_rect.max.y),
                     ],
-                    Stroke::new(1.0, HAIRLINE),
+                    Stroke::new(1.0_f32, HAIRLINE),
                 );
 
                 // Live WGSL Transparent Blown-Glass Hero Sculpture on the left pane
@@ -538,7 +532,7 @@ impl eframe::App for InstallerApp {
                         Pos2::new(min_rect.center().x - 5.0, min_rect.center().y),
                         Pos2::new(min_rect.center().x + 5.0, min_rect.center().y),
                     ],
-                    Stroke::new(1.2, if min_resp.hovered() { TEXT_PRIMARY } else { TEXT_SECONDARY }),
+                    Stroke::new(1.2_f32, if min_resp.hovered() { TEXT_PRIMARY } else { TEXT_SECONDARY }),
                 );
                 if min_resp.clicked() {
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
@@ -549,7 +543,7 @@ impl eframe::App for InstallerApp {
                     painter.rect_filled(close_rect, CornerRadius::same(6), Color32::from_rgba_unmultiplied(192, 80, 80, 55));
                 }
                 let cc = close_rect.center();
-                let cs = Stroke::new(1.2, if close_resp.hovered() { TEXT_PRIMARY } else { TEXT_SECONDARY });
+                let cs = Stroke::new(1.2_f32, if close_resp.hovered() { TEXT_PRIMARY } else { TEXT_SECONDARY });
                 painter.line_segment([Pos2::new(cc.x - 4.0, cc.y - 4.0), Pos2::new(cc.x + 4.0, cc.y + 4.0)], cs);
                 painter.line_segment([Pos2::new(cc.x + 4.0, cc.y - 4.0), Pos2::new(cc.x - 4.0, cc.y + 4.0)], cs);
                 if close_resp.clicked() {
@@ -578,23 +572,23 @@ impl InstallerApp {
     fn render_select(&mut self, ui: &mut egui::Ui) {
         ui.label(
             egui::RichText::new("Choose your edition")
-                .size(20.0)
+                .size(21.0)
                 .color(TEXT_PRIMARY),
         );
-        ui.add_space(4.0);
+        ui.add_space(5.0);
         ui.label(
-            egui::RichText::new("All editions share the same servers, subscriptions & rules.")
+            egui::RichText::new("Both editions share the same servers, subscriptions & routing.")
                 .size(11.5)
                 .color(TEXT_MUTED),
         );
-        ui.add_space(18.0);
+        ui.add_space(28.0);
 
-        // 3 Animated Edition Cards
+        // 2 Animated Edition Cards (spacious obsidian glass layout)
         let editions = Edition::ALL;
         for (idx, ed) in editions.into_iter().enumerate() {
             let anim = self.card_anim[idx];
             let (_, _, accent, _, _) = edition_visual(ed);
-            let card_h = 74.0;
+            let card_h = 92.0;
             let (rect, resp) = ui.allocate_exact_size(
                 Vec2::new(ui.available_width(), card_h),
                 Sense::click(),
@@ -623,14 +617,14 @@ impl InstallerApp {
             p.rect_stroke(
                 rect,
                 CornerRadius::same(11),
-                Stroke::new(if anim > 0.3 { 1.25 } else { 1.0 }, border),
+                Stroke::new(if anim > 0.3 { 1.25_f32 } else { 1.0_f32 }, border),
                 StrokeKind::Inside,
             );
 
             // Animated indicator dot on left
-            let dot_c = Pos2::new(rect.min.x + 20.0, rect.min.y + 24.0);
+            let dot_c = Pos2::new(rect.min.x + 22.0, rect.min.y + 30.0);
             if anim > 0.05 {
-                p.circle_filled(dot_c, 7.0 * anim, accent.gamma_multiply(0.16 * anim));
+                p.circle_filled(dot_c, 7.5 * anim, accent.gamma_multiply(0.16 * anim));
             }
             p.circle_filled(
                 dot_c,
@@ -639,10 +633,10 @@ impl InstallerApp {
             );
 
             p.text(
-                Pos2::new(rect.min.x + 36.0, rect.min.y + 24.0),
+                Pos2::new(rect.min.x + 38.0, rect.min.y + 30.0),
                 Align2::LEFT_CENTER,
                 ed.name(),
-                FontId::proportional(14.0),
+                FontId::proportional(15.0),
                 lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, (anim + hover_t * 0.5).min(1.0)),
             );
 
@@ -653,7 +647,7 @@ impl InstallerApp {
                 ed.badge().to_string()
             };
             p.text(
-                Pos2::new(rect.max.x - 16.0, rect.min.y + 24.0),
+                Pos2::new(rect.max.x - 18.0, rect.min.y + 30.0),
                 Align2::RIGHT_CENTER,
                 badge_txt,
                 FontId::proportional(10.5),
@@ -661,17 +655,17 @@ impl InstallerApp {
             );
 
             p.text(
-                Pos2::new(rect.min.x + 36.0, rect.min.y + 49.0),
+                Pos2::new(rect.min.x + 38.0, rect.min.y + 58.0),
                 Align2::LEFT_CENTER,
                 ed.description(),
-                FontId::proportional(11.0),
+                FontId::proportional(11.5),
                 TEXT_MUTED,
             );
 
-            ui.add_space(10.0);
+            ui.add_space(14.0);
         }
 
-        ui.add_space(6.0);
+        ui.add_space(14.0);
         // Install scope row
         ui.horizontal(|ui| {
             let dir = default_install_dir(self.scope);
@@ -692,7 +686,7 @@ impl InstallerApp {
                             egui::RichText::new(toggle_lbl).size(11.0).color(TEXT_SECONDARY),
                         )
                         .fill(Color32::from_white_alpha(10))
-                        .stroke(Stroke::new(1.0, Color32::from_white_alpha(22)))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(22)))
                         .corner_radius(CornerRadius::same(6)),
                     )
                     .clicked()
@@ -741,13 +735,6 @@ impl InstallerApp {
         if btn_resp.clicked() {
             self.start_install();
         }
-
-        ui.add_space(8.0);
-        ui.label(
-            egui::RichText::new("*Native Private RAM is much lower than DX12 driver Working Set.")
-                .size(9.5)
-                .color(Color32::from_rgb(0x46, 0x46, 0x52)),
-        );
     }
 
     fn render_working(&self, ui: &mut egui::Ui, snap: &InstallProgress, elapsed: f32) {
@@ -816,9 +803,9 @@ impl InstallerApp {
             let p = ui.painter();
             let c = dot_r.center();
             p.circle_filled(c, 18.0, OK_GREEN.gamma_multiply(0.16));
-            p.circle_stroke(c, 18.0, Stroke::new(1.2, OK_GREEN.gamma_multiply(0.75)));
-            p.line_segment([Pos2::new(c.x - 6.0, c.y), Pos2::new(c.x - 1.5, c.y + 4.5)], Stroke::new(2.0, OK_GREEN));
-            p.line_segment([Pos2::new(c.x - 1.5, c.y + 4.5), Pos2::new(c.x + 7.0, c.y - 5.0)], Stroke::new(2.0, OK_GREEN));
+            p.circle_stroke(c, 18.0, Stroke::new(1.2_f32, OK_GREEN.gamma_multiply(0.75)));
+            p.line_segment([Pos2::new(c.x - 6.0, c.y), Pos2::new(c.x - 1.5, c.y + 4.5)], Stroke::new(2.0_f32, OK_GREEN));
+            p.line_segment([Pos2::new(c.x - 1.5, c.y + 4.5), Pos2::new(c.x + 7.0, c.y - 5.0)], Stroke::new(2.0_f32, OK_GREEN));
         }
 
         ui.add_space(16.0);
@@ -942,13 +929,13 @@ fn draw_checkbox(ui: &mut egui::Ui, label: &str, value: &mut bool, accent: Color
     if *value {
         p.rect_filled(box_rect, CornerRadius::same(4), accent);
         let c = box_rect.center();
-        p.line_segment([Pos2::new(c.x - 3.5, c.y), Pos2::new(c.x - 1.0, c.y + 2.8)], Stroke::new(1.5, BG_CANVAS));
-        p.line_segment([Pos2::new(c.x - 1.0, c.y + 2.8), Pos2::new(c.x + 3.8, c.y - 2.8)], Stroke::new(1.5, BG_CANVAS));
+        p.line_segment([Pos2::new(c.x - 3.5, c.y), Pos2::new(c.x - 1.0, c.y + 2.8)], Stroke::new(1.5_f32, BG_CANVAS));
+        p.line_segment([Pos2::new(c.x - 1.0, c.y + 2.8), Pos2::new(c.x + 3.8, c.y - 2.8)], Stroke::new(1.5_f32, BG_CANVAS));
     } else {
         p.rect_stroke(
             box_rect,
             CornerRadius::same(4),
-            Stroke::new(1.0, Color32::from_white_alpha(if resp.hovered() { 90 } else { 42 })),
+            Stroke::new(1.0_f32, Color32::from_white_alpha(if resp.hovered() { 90 } else { 42 })),
             StrokeKind::Inside,
         );
     }
@@ -959,6 +946,31 @@ fn draw_checkbox(ui: &mut egui::Ui, label: &str, value: &mut bool, accent: Color
         FontId::proportional(11.5),
         if *value { TEXT_PRIMARY } else { TEXT_SECONDARY },
     );
+}
+
+fn setup_windows_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let read_win_font = |name: &str| -> Option<egui::FontData> {
+        let path = format!(r"C:\Windows\Fonts\{name}");
+        std::fs::read(&path).ok().map(egui::FontData::from_owned)
+    };
+    if let Some(segoe) = read_win_font("segoeui.ttf") {
+        fonts.font_data.insert("segoe_ui".to_owned(), Arc::new(segoe));
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "segoe_ui".to_owned());
+    }
+    if let Some(consolas) = read_win_font("consola.ttf") {
+        fonts.font_data.insert("consolas".to_owned(), Arc::new(consolas));
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .insert(0, "consolas".to_owned());
+    }
+    ctx.set_fonts(fonts);
 }
 
 fn load_app_icon() -> Option<egui::IconData> {
