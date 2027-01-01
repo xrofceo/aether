@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use throne_client::{
+use core_client::{
     derive_session_keys, open_frame, parse_key_str, seal_frame, ClientConfig, EventStreamClient,
-    LogStreamClient, ThroneClient, ThroneError, HELLO_NONCE_LEN, KEY_LEN, MAX_C2S_FRAME_LEN,
+    LogStreamClient, CoreClient, CoreError, HELLO_NONCE_LEN, KEY_LEN, MAX_C2S_FRAME_LEN,
     MAX_S2C_FRAME_LEN, PROTOCOL_VERSION,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -143,19 +143,19 @@ fn key_parsing_validation_and_trimming() {
     // Padded base64url must be rejected.
     assert!(matches!(
         parse_key_str(&format!("{valid}=")),
-        Err(ThroneError::InvalidKey(_))
+        Err(CoreError::InvalidKey(_))
     ));
     // Wrong length (31 bytes).
     assert!(matches!(
         parse_key_str("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHg"),
-        Err(ThroneError::InvalidKey(_))
+        Err(CoreError::InvalidKey(_))
     ));
     // Empty / whitespace only.
-    assert!(matches!(parse_key_str("   \n"), Err(ThroneError::InvalidKey(_))));
+    assert!(matches!(parse_key_str("   \n"), Err(CoreError::InvalidKey(_))));
     // Standard base64 chars '+' / '/' must be rejected by base64url.
     assert!(matches!(
         parse_key_str("+++++++++++++++++++++++++++++++++++++++++++"),
-        Err(ThroneError::InvalidKey(_))
+        Err(CoreError::InvalidKey(_))
     ));
 }
 
@@ -291,7 +291,7 @@ async fn loopback_rpc_and_separate_event_log_sockets() {
                                     "more": false,
                                     "dropped": 0,
                                     "lines": [
-                                        { "seq": 42, "time": 1760000001, "text": "hello throne" }
+                                        { "seq": 42, "time": 1760000001, "text": "hello core" }
                                     ]
                                 }
                             }),
@@ -308,7 +308,7 @@ async fn loopback_rpc_and_separate_event_log_sockets() {
     });
 
     let cfg = ClientConfig::localhost(addr.port(), key);
-    let rpc = ThroneClient::new(cfg.clone());
+    let rpc = CoreClient::new(cfg.clone());
     let mut events = EventStreamClient::new(cfg.clone());
     let mut logs = LogStreamClient::new(cfg);
 
@@ -331,7 +331,7 @@ async fn loopback_rpc_and_separate_event_log_sockets() {
     let log_resp = logs.next_logs(100, 1).await.expect("next_logs");
     assert_eq!(log_resp.cursor, 42);
     assert_eq!(log_resp.lines.len(), 1);
-    assert_eq!(log_resp.lines[0].text, "hello throne");
+    assert_eq!(log_resp.lines[0].text, "hello core");
 
     let api_err = rpc
         .request_json("GET", "/v1/does-not-exist", None, None, Duration::from_secs(2))
@@ -339,7 +339,7 @@ async fn loopback_rpc_and_separate_event_log_sockets() {
         .unwrap_err();
     assert!(matches!(
         api_err,
-        ThroneError::Api {
+        CoreError::Api {
             status: 404,
             code,
             ..
@@ -379,7 +379,7 @@ async fn rpc_client_reconnects_once_on_broken_transport() {
         .await;
     });
 
-    let rpc = ThroneClient::new(ClientConfig::localhost(addr.port(), key));
+    let rpc = CoreClient::new(ClientConfig::localhost(addr.port(), key));
     let status = rpc.get_status().await.expect("reconnect succeeds on retry");
     assert_eq!(status.state, "idle");
     assert!(status.core);

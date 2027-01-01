@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
-use throne_client::{load_key_file, ClientConfig, ThroneClient, DEFAULT_PORT, PROTOCOL_VERSION};
+use core_client::{load_key_file, ClientConfig, CoreClient, DEFAULT_PORT, PROTOCOL_VERSION};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
@@ -130,7 +130,7 @@ struct WinJobObject;
 
 pub struct SidecarHandle {
     child: Option<Child>,
-    client: Option<ThroneClient>,
+    client: Option<CoreClient>,
     job: Option<WinJobObject>,
     status: SidecarStatus,
 }
@@ -175,7 +175,7 @@ impl Drop for RunningSidecar {
 }
 
 struct ClientCache {
-    client: ThroneClient,
+    client: CoreClient,
     config: ClientConfig,
     data_dir: PathBuf,
 }
@@ -209,7 +209,7 @@ impl SidecarManager {
             .unwrap_or_default()
     }
 
-    pub fn client(&self) -> Result<ThroneClient, String> {
+    pub fn client(&self) -> Result<CoreClient, String> {
         self.client_cache
             .read()
             .map_err(|_| "sidecar client lock poisoned".to_string())?
@@ -384,7 +384,7 @@ impl SidecarManager {
 }
 
 /// Strips Windows extended-length verbatim path prefixes (`\\?\` and `\\?\UNC\`)
-/// so external executables like `Throne.exe`, `current_dir`, and `wintun.dll`
+/// so external executables, `current_dir`, and `wintun.dll`
 /// always receive standard Win32 paths.
 pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     #[cfg(windows)]
@@ -439,7 +439,7 @@ pub fn binaries_look_real(bin_dir: &Path) -> bool {
 pub async fn start_standalone(
     bin_dir: PathBuf,
     data_dir: PathBuf,
-) -> Result<(SidecarHandle, ThroneClient), String> {
+) -> Result<(SidecarHandle, CoreClient), String> {
     let bin_dir = strip_verbatim_prefix(&bin_dir);
     let data_dir = strip_verbatim_prefix(&data_dir);
 
@@ -482,7 +482,7 @@ fn select_rpc_port() -> Result<u16, String> {
 async fn spawn_and_wait(
     bin_dir: &Path,
     data_dir: &Path,
-) -> Result<(Child, Option<WinJobObject>, ThroneClient, ClientConfig, SidecarStatus), String> {
+) -> Result<(Child, Option<WinJobObject>, CoreClient, ClientConfig, SidecarStatus), String> {
     let bin_dir = strip_verbatim_prefix(bin_dir);
     let data_dir = strip_verbatim_prefix(data_dir);
 
@@ -491,10 +491,10 @@ async fn spawn_and_wait(
         .map_err(|err| format!("failed to create data dir {}: {err}", data_dir.display()))?;
 
     let rpc_port = select_rpc_port()?;
-    let throne_exe = strip_verbatim_prefix(&bin_dir.join("Throne.exe"));
+    let core_exe = strip_verbatim_prefix(&bin_dir.join("Throne.exe"));
     let listen_addr = format!("127.0.0.1:{rpc_port}");
 
-    let mut cmd = Command::new(&throne_exe);
+    let mut cmd = Command::new(&core_exe);
     cmd.current_dir(&bin_dir)
         .arg("--headless")
         .arg("--data-dir")
@@ -516,7 +516,7 @@ async fn spawn_and_wait(
 
     let mut child = cmd
         .spawn()
-        .map_err(|err| format!("failed to spawn {}: {err}", throne_exe.display()))?;
+        .map_err(|err| format!("failed to spawn {}: {err}", core_exe.display()))?;
 
     let pid = child.id();
 
@@ -569,9 +569,9 @@ async fn wait_for_ready(
     child: &mut Child,
     key_path: &Path,
     rpc_port: u16,
-) -> Result<(ThroneClient, ClientConfig), String> {
+) -> Result<(CoreClient, ClientConfig), String> {
     let deadline = Instant::now() + STARTUP_TIMEOUT;
-    let mut cached_client: Option<(ThroneClient, ClientConfig)> = None;
+    let mut cached_client: Option<(CoreClient, ClientConfig)> = None;
     let mut last_err = String::from("waiting for api.key");
 
     while Instant::now() < deadline {
@@ -588,7 +588,7 @@ async fn wait_for_ready(
             match load_key_file(key_path) {
                 Ok(key) => {
                     let config = ClientConfig::localhost(rpc_port, key);
-                    let client = ThroneClient::new(config.clone());
+                    let client = CoreClient::new(config.clone());
                     cached_client = Some((client, config));
                 }
                 Err(err) => {
@@ -615,7 +615,7 @@ async fn wait_for_ready(
     ))
 }
 
-async fn terminate_process(child: &mut Option<Child>, client: Option<&ThroneClient>) {
+async fn terminate_process(child: &mut Option<Child>, client: Option<&CoreClient>) {
     if let Some(rpc_client) = client {
         let _ = tokio::time::timeout(SHUTDOWN_RPC_TIMEOUT, rpc_client.shutdown()).await;
     }
@@ -645,8 +645,8 @@ mod tests {
                 Path::new(r"C:\Program Files\Aether\binaries")
             );
             assert_eq!(
-                strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share\throne-data")),
-                Path::new(r"\\server\share\throne-data")
+                strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share\core-data")),
+                Path::new(r"\\server\share\core-data")
             );
         }
         assert_eq!(

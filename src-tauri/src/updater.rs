@@ -397,7 +397,7 @@ pub async fn download_and_install_update(
         },
     );
 
-    // Gracefully clean up system proxy & Headless Throne sidecar before NSIS overwrites binaries.
+    // Gracefully clean up system proxy & Aether Core sidecar before NSIS overwrites binaries.
     tracker.cancel_streams();
     let _ = sysproxy.disable();
     sidecar.shutdown().await;

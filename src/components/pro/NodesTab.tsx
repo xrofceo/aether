@@ -6,7 +6,7 @@ import { useFeatures } from '../../state/FeaturesContext';
 import { useTheme } from '../../state/ThemeContext';
 import { useI18n } from '../../i18n';
 import { isTauriEnv } from '../../lib/windowBridge';
-import type { Profile } from '../../api/throneAdapter';
+import type { Profile } from '../../api/coreAdapter';
 import {
   AETHER_EASE_VELVET,
   ROW_CASCADE_CONTAINER,

@@ -44,12 +44,12 @@ dependencies = [
 name = "aether-core"
 version = "0.3.2"
 dependencies = [
+ "core-client",
  "futures-util",
  "reqwest",
  "serde",
  "serde_json",
  "sha2",
- "throne-client",
  "tokio",
  "windows-sys 0.59.0",
 ]
@@ -410,6 +410,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
 dependencies = [
  "crossbeam-utils",
+]
+
+[[package]]
+name = "core-client"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "hmac",
+ "rand",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.30",
+ "tokio",
 ]
 
 [[package]]
@@ -2773,21 +2788,6 @@ dependencies = [
  "quote",
  "syn 3.0.15",
  "unicode-ident",
-]
-
-[[package]]
-name = "throne-client"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "chacha20poly1305",
- "hmac",
- "rand",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.30",
- "tokio",
 ]
 
 [[package]]

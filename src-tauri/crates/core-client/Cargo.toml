@@ -1,7 +1,7 @@
 [package]
-name = "throne-client"
+name = "core-client"
 version = "0.1.0"
-description = "Headless Throne ChaCha20-Poly1305 encrypted local RPC client crate"
+description = "Aether Core ChaCha20-Poly1305 encrypted local RPC client crate"
 edition = "2021"
 
 [dependencies]

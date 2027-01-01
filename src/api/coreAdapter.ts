@@ -124,7 +124,7 @@ export interface LogEntry {
   message: string;
 }
 
-export interface ThroneModes {
+export interface CoreModes {
   tunEnabled: boolean;
   systemProxyEnabled: boolean;
   allowLan: boolean;
@@ -164,28 +164,28 @@ export interface SidecarStatusPayload {
   binariesPresent: boolean;
 }
 
-export interface ThroneStatus {
+export interface CoreStatus {
   connectionState: ConnectionState;
   activeProfileId: number | null;
   activeRouteProfileId: number | null;
   coreVersion: string;
-  modes: ThroneModes;
+  modes: CoreModes;
   liveStats: LiveStats;
 }
 
-export type ThroneEventMap = {
-  status: ThroneStatus;
+export type CoreEventMap = {
+  status: CoreStatus;
   stats: LiveStats;
   logs: LogEntry;
   urlTest: UrlTestJob;
   connections: ActiveConnection[];
 };
 
-export interface ThroneAdapter {
-  getStatus(): Promise<ThroneStatus>;
-  connect(profileId: number): Promise<ThroneStatus>;
-  disconnect(): Promise<ThroneStatus>;
-  setModes(modes: Partial<ThroneModes>): Promise<ThroneModes>;
+export interface CoreAdapter {
+  getStatus(): Promise<CoreStatus>;
+  connect(profileId: number): Promise<CoreStatus>;
+  disconnect(): Promise<CoreStatus>;
+  setModes(modes: Partial<CoreModes>): Promise<CoreModes>;
 
   listGroups(): Promise<ProfileGroup[]>;
   listProfiles(groupId?: number): Promise<Profile[]>;
@@ -228,8 +228,8 @@ export interface ThroneAdapter {
   exportBackup(): Promise<string>;
   restoreBackup(json: string): Promise<void>;
 
-  subscribe<K extends keyof ThroneEventMap>(
+  subscribe<K extends keyof CoreEventMap>(
     event: K,
-    listener: (payload: ThroneEventMap[K]) => void,
+    listener: (payload: CoreEventMap[K]) => void,
   ): () => void;
 }

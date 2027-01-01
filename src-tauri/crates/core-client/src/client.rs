@@ -9,8 +9,8 @@ use serde_json::{json, Map, Value};
 use tokio::sync::Mutex;
 
 use crate::crypto::{load_key_file, DEFAULT_PORT, KEY_LEN};
-use crate::error::ThroneError;
-use crate::transport::{RpcRequest, RpcResponse, ThroneConnection};
+use crate::error::CoreError;
+use crate::transport::{RpcRequest, RpcResponse, CoreConnection};
 use crate::types::{
     BackupChunk, BackupMeta, ConnectionsResponse, GeoAssetFile, GeoAssetsResponse,
     Group, GroupsResponse, ImportResult, LiveStats, Profile, ProfileConfig, ProfilesResponse,
@@ -42,7 +42,7 @@ impl ClientConfig {
         host: impl Into<String>,
         port: u16,
         path: &Path,
-    ) -> Result<Self, ThroneError> {
+    ) -> Result<Self, CoreError> {
         let key = load_key_file(path)?;
         Ok(Self {
             host: host.into(),
@@ -83,21 +83,21 @@ fn body_wait_timeout(body: &Value, default_timeout_secs: u64) -> Duration {
     wait_read_timeout(wait, timeout)
 }
 
-fn decode_value<T: DeserializeOwned>(value: Value) -> Result<T, ThroneError> {
-    serde_json::from_value(value).map_err(|e| ThroneError::Json(e.to_string()))
+fn decode_value<T: DeserializeOwned>(value: Value) -> Result<T, CoreError> {
+    serde_json::from_value(value).map_err(|e| CoreError::Json(e.to_string()))
 }
 
-fn response_to_value(resp: RpcResponse) -> Result<Value, ThroneError> {
+fn response_to_value(resp: RpcResponse) -> Result<Value, CoreError> {
     if (200..300).contains(&resp.status) {
         Ok(resp.body)
     } else if let Some(err) = resp.error {
-        Err(ThroneError::Api {
+        Err(CoreError::Api {
             status: resp.status,
             code: err.code,
             message: err.message,
         })
     } else {
-        Err(ThroneError::Api {
+        Err(CoreError::Api {
             status: resp.status,
             code: "unknown".to_string(),
             message: format!("HTTP {} with no error payload", resp.status),
@@ -105,18 +105,18 @@ fn response_to_value(resp: RpcResponse) -> Result<Value, ThroneError> {
     }
 }
 
-/// Cloneable encrypted RPC client for Headless Throne API v1.
+/// Cloneable encrypted RPC client for Aether Core API v1.
 ///
 /// Uses a single mutex-guarded RPC socket and automatically reconnects once on
 /// stale idle connections or broken transport errors. Event and log long-polls
 /// must use `EventStreamClient` and `LogStreamClient` on dedicated sockets.
 #[derive(Clone)]
-pub struct ThroneClient {
+pub struct CoreClient {
     config: ClientConfig,
-    conn: Arc<Mutex<Option<ThroneConnection>>>,
+    conn: Arc<Mutex<Option<CoreConnection>>>,
 }
 
-impl ThroneClient {
+impl CoreClient {
     pub fn new(config: ClientConfig) -> Self {
         Self {
             config,
@@ -133,7 +133,7 @@ impl ThroneClient {
         &self,
         req: &RpcRequest,
         read_timeout: Duration,
-    ) -> Result<RpcResponse, ThroneError> {
+    ) -> Result<RpcResponse, CoreError> {
         let mut guard = self.conn.lock().await;
         for attempt in 0..2 {
             let needs_connect = match guard.as_ref() {
@@ -142,7 +142,7 @@ impl ThroneClient {
             };
             if needs_connect {
                 *guard = None;
-                let conn = ThroneConnection::connect(&self.config.addr(), self.config.key).await?;
+                let conn = CoreConnection::connect(&self.config.addr(), self.config.key).await?;
                 *guard = Some(conn);
             }
 
@@ -151,7 +151,7 @@ impl ThroneClient {
                 Ok(resp) => return Ok(resp),
                 Err(err) => {
                     *guard = None;
-                    if attempt == 0 && matches!(err, ThroneError::Transport(_)) {
+                    if attempt == 0 && matches!(err, CoreError::Transport(_)) {
                         continue;
                     }
                     return Err(err);
@@ -161,7 +161,7 @@ impl ThroneClient {
         unreachable!("loop returns on attempt 0 or 1")
     }
 
-    /// Sends a request and returns the response `body` on 2xx or `ThroneError::Api` otherwise.
+    /// Sends a request and returns the response `body` on 2xx or `CoreError::Api` otherwise.
     pub async fn request_json(
         &self,
         method: &str,
@@ -169,7 +169,7 @@ impl ThroneClient {
         query: Option<BTreeMap<String, String>>,
         body: Option<Value>,
         read_timeout: Duration,
-    ) -> Result<Value, ThroneError> {
+    ) -> Result<Value, CoreError> {
         let req = RpcRequest::new(method, path, query, body);
         let resp = self.request_raw(&req, read_timeout).await?;
         response_to_value(resp)
@@ -179,7 +179,7 @@ impl ThroneClient {
         &self,
         path: &str,
         query: Option<BTreeMap<String, String>>,
-    ) -> Result<T, ThroneError> {
+    ) -> Result<T, CoreError> {
         let val = self
             .request_json("GET", path, query, None, DEFAULT_READ_TIMEOUT)
             .await?;
@@ -188,18 +188,18 @@ impl ThroneClient {
 
     // --- Status ---
 
-    pub async fn get_status(&self) -> Result<Status, ThroneError> {
+    pub async fn get_status(&self) -> Result<Status, CoreError> {
         self.get_typed("/v1/status", None).await
     }
 
     // --- Groups ---
 
-    pub async fn list_groups(&self) -> Result<Vec<Group>, ThroneError> {
+    pub async fn list_groups(&self) -> Result<Vec<Group>, CoreError> {
         let resp: GroupsResponse = self.get_typed("/v1/groups", None).await?;
         Ok(resp.groups)
     }
 
-    pub async fn create_group(&self, body: Value) -> Result<Value, ThroneError> {
+    pub async fn create_group(&self, body: Value) -> Result<Value, CoreError> {
         let timeout = body_wait_timeout(&body, 60);
         self.request_json("POST", "/v1/groups", None, Some(body), timeout)
             .await
@@ -210,7 +210,7 @@ impl ThroneClient {
         id: i64,
         wait: bool,
         timeout: u64,
-    ) -> Result<Value, ThroneError> {
+    ) -> Result<Value, CoreError> {
         let body = json!({ "wait": wait, "timeout": timeout });
         self.request_json(
             "POST",
@@ -222,7 +222,7 @@ impl ThroneClient {
         .await
     }
 
-    pub async fn update_all_groups(&self, wait: bool, timeout: u64) -> Result<Value, ThroneError> {
+    pub async fn update_all_groups(&self, wait: bool, timeout: u64) -> Result<Value, CoreError> {
         let body = json!({ "wait": wait, "timeout": timeout });
         self.request_json(
             "POST",
@@ -239,7 +239,7 @@ impl ThroneClient {
         id: i64,
         wait: bool,
         timeout: u64,
-    ) -> Result<Value, ThroneError> {
+    ) -> Result<Value, CoreError> {
         let body = json!({ "wait": wait, "timeout": timeout });
         self.request_json(
             "DELETE",
@@ -258,7 +258,7 @@ impl ThroneClient {
         group: Option<i64>,
         name: Option<&str>,
         ids: Option<&[i64]>,
-    ) -> Result<Vec<Profile>, ThroneError> {
+    ) -> Result<Vec<Profile>, CoreError> {
         let mut query = BTreeMap::new();
         if let Some(g) = group {
             query.insert("group".to_string(), g.to_string());
@@ -279,16 +279,16 @@ impl ThroneClient {
         Ok(resp.profiles)
     }
 
-    pub async fn get_profile(&self, id: i64) -> Result<Profile, ThroneError> {
+    pub async fn get_profile(&self, id: i64) -> Result<Profile, CoreError> {
         self.get_typed(&format!("/v1/profiles/{id}"), None).await
     }
 
-    pub async fn get_profile_config(&self, id: i64) -> Result<ProfileConfig, ThroneError> {
+    pub async fn get_profile_config(&self, id: i64) -> Result<ProfileConfig, CoreError> {
         self.get_typed(&format!("/v1/profiles/{id}/config"), None)
             .await
     }
 
-    pub async fn put_profile_config(&self, id: i64, body: Value) -> Result<Value, ThroneError> {
+    pub async fn put_profile_config(&self, id: i64, body: Value) -> Result<Value, CoreError> {
         self.request_json(
             "PUT",
             &format!("/v1/profiles/{id}/config"),
@@ -305,7 +305,7 @@ impl ThroneClient {
         group: Option<i64>,
         wait: bool,
         timeout: u64,
-    ) -> Result<ImportResult, ThroneError> {
+    ) -> Result<ImportResult, CoreError> {
         let mut obj = Map::new();
         obj.insert("as".to_string(), json!("profiles"));
         obj.insert("text".to_string(), json!(text));
@@ -332,7 +332,7 @@ impl ThroneClient {
         group: Option<i64>,
         wait: bool,
         timeout: u64,
-    ) -> Result<Value, ThroneError> {
+    ) -> Result<Value, CoreError> {
         let mut obj = Map::new();
         obj.insert("as".to_string(), json!("url"));
         obj.insert("url".to_string(), json!(url));
@@ -356,7 +356,7 @@ impl ThroneClient {
         ids: &[i64],
         wait: bool,
         timeout: u64,
-    ) -> Result<Value, ThroneError> {
+    ) -> Result<Value, CoreError> {
         let body = json!({ "profiles": ids, "wait": wait, "timeout": timeout });
         self.request_json(
             "DELETE",
@@ -375,7 +375,7 @@ impl ThroneClient {
         profile_id: i64,
         wait: bool,
         timeout: u64,
-    ) -> Result<Status, ThroneError> {
+    ) -> Result<Status, CoreError> {
         let body = json!({ "profile": profile_id, "wait": wait, "timeout": timeout });
         let val = self
             .request_json(
@@ -389,7 +389,7 @@ impl ThroneClient {
         decode_value(val)
     }
 
-    pub async fn disconnect(&self, wait: bool, timeout: u64) -> Result<Status, ThroneError> {
+    pub async fn disconnect(&self, wait: bool, timeout: u64) -> Result<Status, CoreError> {
         let body = json!({ "wait": wait, "timeout": timeout });
         let val = self
             .request_json(
@@ -409,7 +409,7 @@ impl ThroneClient {
         system_proxy: Option<bool>,
         wait: bool,
         timeout: u64,
-    ) -> Result<Status, ThroneError> {
+    ) -> Result<Status, CoreError> {
         let mut obj = Map::new();
         if let Some(v) = tun {
             obj.insert("tun".to_string(), json!(v));
@@ -433,7 +433,7 @@ impl ThroneClient {
 
     // --- Routes ---
 
-    pub async fn list_routes(&self) -> Result<Vec<Route>, ThroneError> {
+    pub async fn list_routes(&self) -> Result<Vec<Route>, CoreError> {
         let resp: RoutesResponse = self.get_typed("/v1/routes", None).await?;
         Ok(resp.routes)
     }
@@ -443,7 +443,7 @@ impl ThroneClient {
         id: i64,
         wait: bool,
         timeout: u64,
-    ) -> Result<Status, ThroneError> {
+    ) -> Result<Status, CoreError> {
         let body = json!({ "id": id, "wait": wait, "timeout": timeout });
         let val = self
             .request_json(
@@ -457,20 +457,20 @@ impl ThroneClient {
         decode_value(val)
     }
 
-    pub async fn get_route_schema(&self) -> Result<RouteSchema, ThroneError> {
+    pub async fn get_route_schema(&self) -> Result<RouteSchema, CoreError> {
         self.get_typed("/v1/routes/schema", None).await
     }
 
-    pub async fn get_route_detail(&self, id: i64) -> Result<RouteDetail, ThroneError> {
+    pub async fn get_route_detail(&self, id: i64) -> Result<RouteDetail, CoreError> {
         self.get_typed(&format!("/v1/routes/{id}"), None).await
     }
 
-    pub async fn create_route(&self, body: Value) -> Result<Value, ThroneError> {
+    pub async fn create_route(&self, body: Value) -> Result<Value, CoreError> {
         self.request_json("POST", "/v1/routes", None, Some(body), DEFAULT_READ_TIMEOUT)
             .await
     }
 
-    pub async fn update_route(&self, id: i64, body: Value) -> Result<Value, ThroneError> {
+    pub async fn update_route(&self, id: i64, body: Value) -> Result<Value, CoreError> {
         self.request_json(
             "PUT",
             &format!("/v1/routes/{id}"),
@@ -481,7 +481,7 @@ impl ThroneClient {
         .await
     }
 
-    pub async fn delete_route(&self, id: i64) -> Result<Value, ThroneError> {
+    pub async fn delete_route(&self, id: i64) -> Result<Value, CoreError> {
         self.request_json(
             "DELETE",
             &format!("/v1/routes/{id}"),
@@ -494,7 +494,7 @@ impl ThroneClient {
 
     // --- WARP ---
 
-    pub async fn get_warp(&self) -> Result<WarpStatus, ThroneError> {
+    pub async fn get_warp(&self) -> Result<WarpStatus, CoreError> {
         self.get_typed("/v1/warp", None).await
     }
 
@@ -502,7 +502,7 @@ impl ThroneClient {
         &self,
         enabled: Option<bool>,
         mode: Option<&str>,
-    ) -> Result<Value, ThroneError> {
+    ) -> Result<Value, CoreError> {
         let mut obj = Map::new();
         if let Some(v) = enabled {
             obj.insert("enabled".to_string(), json!(v));
@@ -524,7 +524,7 @@ impl ThroneClient {
         &self,
         mode: Option<&str>,
         accept_terms: bool,
-    ) -> Result<Value, ThroneError> {
+    ) -> Result<Value, CoreError> {
         let mut obj = Map::new();
         if let Some(m) = mode {
             obj.insert("mode".to_string(), json!(m));
@@ -546,7 +546,7 @@ impl ThroneClient {
         &self,
         body: Value,
         timeout_secs: u64,
-    ) -> Result<TestJob, ThroneError> {
+    ) -> Result<TestJob, CoreError> {
         let read_timeout = Duration::from_secs(timeout_secs.saturating_add(READ_TIMEOUT_MARGIN_SECS));
         let val = self
             .request_json("POST", "/v1/tests", None, Some(body), read_timeout)
@@ -554,16 +554,16 @@ impl ThroneClient {
         decode_value(val)
     }
 
-    pub async fn list_tests(&self) -> Result<Vec<TestJob>, ThroneError> {
+    pub async fn list_tests(&self) -> Result<Vec<TestJob>, CoreError> {
         let resp: TestsResponse = self.get_typed("/v1/tests", None).await?;
         Ok(resp.jobs)
     }
 
-    pub async fn get_test(&self, id: i64) -> Result<TestJob, ThroneError> {
+    pub async fn get_test(&self, id: i64) -> Result<TestJob, CoreError> {
         self.get_typed(&format!("/v1/tests/{id}"), None).await
     }
 
-    pub async fn cancel_test(&self, id: i64) -> Result<TestJob, ThroneError> {
+    pub async fn cancel_test(&self, id: i64) -> Result<TestJob, CoreError> {
         let val = self
             .request_json(
                 "DELETE",
@@ -576,7 +576,7 @@ impl ThroneClient {
         decode_value(val)
     }
 
-    pub async fn clear_test_results(&self, ids: &[i64]) -> Result<Value, ThroneError> {
+    pub async fn clear_test_results(&self, ids: &[i64]) -> Result<Value, CoreError> {
         self.request_json(
             "DELETE",
             "/v1/results",
@@ -589,7 +589,7 @@ impl ThroneClient {
 
     // --- Stats & Connections ---
 
-    pub async fn get_live_stats(&self) -> Result<LiveStats, ThroneError> {
+    pub async fn get_live_stats(&self) -> Result<LiveStats, CoreError> {
         self.get_typed("/v1/stats/live", None).await
     }
 
@@ -598,7 +598,7 @@ impl ThroneClient {
         by: &str,
         from: Option<i64>,
         to: Option<i64>,
-    ) -> Result<TrafficReport, ThroneError> {
+    ) -> Result<TrafficReport, CoreError> {
         let mut query = BTreeMap::new();
         query.insert("by".to_string(), by.to_string());
         if let Some(f) = from {
@@ -610,7 +610,7 @@ impl ThroneClient {
         self.get_typed("/v1/stats/traffic", Some(query)).await
     }
 
-    pub async fn list_connections(&self) -> Result<ConnectionsResponse, ThroneError> {
+    pub async fn list_connections(&self) -> Result<ConnectionsResponse, CoreError> {
         self.get_typed("/v1/connections", None).await
     }
 
@@ -618,7 +618,7 @@ impl ThroneClient {
         &self,
         ids: Option<&[String]>,
         all: bool,
-    ) -> Result<Value, ThroneError> {
+    ) -> Result<Value, CoreError> {
         let body = if all {
             json!({ "all": true })
         } else {
@@ -636,7 +636,7 @@ impl ThroneClient {
 
     // --- Settings ---
 
-    pub async fn get_settings(&self) -> Result<Map<String, Value>, ThroneError> {
+    pub async fn get_settings(&self) -> Result<Map<String, Value>, CoreError> {
         let resp: SettingsResponse = self.get_typed("/v1/settings", None).await?;
         Ok(resp.settings)
     }
@@ -644,7 +644,7 @@ impl ThroneClient {
     pub async fn put_settings(
         &self,
         patch: Map<String, Value>,
-    ) -> Result<PutSettingsResponse, ThroneError> {
+    ) -> Result<PutSettingsResponse, CoreError> {
         let val = self
             .request_json(
                 "PUT",
@@ -659,7 +659,7 @@ impl ThroneClient {
 
     // --- Rule-sets & Geo Assets ---
 
-    pub async fn update_rule_sets(&self, wait: bool, timeout: u64) -> Result<Value, ThroneError> {
+    pub async fn update_rule_sets(&self, wait: bool, timeout: u64) -> Result<Value, CoreError> {
         let body = json!({ "wait": wait, "timeout": timeout });
         self.request_json(
             "POST",
@@ -671,7 +671,7 @@ impl ThroneClient {
         .await
     }
 
-    pub async fn get_geo_assets(&self) -> Result<Vec<GeoAssetFile>, ThroneError> {
+    pub async fn get_geo_assets(&self) -> Result<Vec<GeoAssetFile>, CoreError> {
         let resp: GeoAssetsResponse = self.get_typed("/v1/geo-assets", None).await?;
         Ok(resp.files)
     }
@@ -682,7 +682,7 @@ impl ThroneClient {
         only_missing: bool,
         wait: bool,
         timeout: u64,
-    ) -> Result<Value, ThroneError> {
+    ) -> Result<Value, CoreError> {
         let mut obj = Map::new();
         if let Some(list) = files {
             obj.insert("files".to_string(), json!(list));
@@ -707,7 +707,7 @@ impl ThroneClient {
         parts: Option<&[String]>,
         wait: bool,
         timeout: u64,
-    ) -> Result<BackupMeta, ThroneError> {
+    ) -> Result<BackupMeta, CoreError> {
         let mut obj = Map::new();
         if let Some(p) = parts {
             obj.insert("parts".to_string(), json!(p));
@@ -731,7 +731,7 @@ impl ThroneClient {
         id: &str,
         offset: u64,
         length: u64,
-    ) -> Result<BackupChunk, ThroneError> {
+    ) -> Result<BackupChunk, CoreError> {
         let mut query = BTreeMap::new();
         query.insert("offset".to_string(), offset.to_string());
         query.insert("length".to_string(), length.to_string());
@@ -739,7 +739,7 @@ impl ThroneClient {
             .await
     }
 
-    pub async fn delete_backup(&self, id: &str) -> Result<Value, ThroneError> {
+    pub async fn delete_backup(&self, id: &str) -> Result<Value, CoreError> {
         self.request_json(
             "DELETE",
             &format!("/v1/backups/{id}"),
@@ -750,7 +750,7 @@ impl ThroneClient {
         .await
     }
 
-    pub async fn init_restore(&self, size: u64, sha256: &str) -> Result<RestoreInit, ThroneError> {
+    pub async fn init_restore(&self, size: u64, sha256: &str) -> Result<RestoreInit, CoreError> {
         let val = self
             .request_json(
                 "POST",
@@ -770,7 +770,7 @@ impl ThroneClient {
         data_b64: &str,
         wait: bool,
         timeout: u64,
-    ) -> Result<RestoreStatus, ThroneError> {
+    ) -> Result<RestoreStatus, CoreError> {
         let body = json!({
             "offset": offset,
             "data": data_b64,
@@ -789,7 +789,7 @@ impl ThroneClient {
         decode_value(val)
     }
 
-    pub async fn get_restore_status(&self, id: &str) -> Result<RestoreStatus, ThroneError> {
+    pub async fn get_restore_status(&self, id: &str) -> Result<RestoreStatus, CoreError> {
         self.get_typed(&format!("/v1/restores/{id}"), None).await
     }
 
@@ -799,7 +799,7 @@ impl ThroneClient {
         parts: Option<&[String]>,
         wait: bool,
         timeout: u64,
-    ) -> Result<Value, ThroneError> {
+    ) -> Result<Value, CoreError> {
         let mut obj = Map::new();
         if let Some(p) = parts {
             obj.insert("parts".to_string(), json!(p));
@@ -816,7 +816,7 @@ impl ThroneClient {
         .await
     }
 
-    pub async fn delete_restore(&self, id: &str) -> Result<Value, ThroneError> {
+    pub async fn delete_restore(&self, id: &str) -> Result<Value, CoreError> {
         self.request_json(
             "DELETE",
             &format!("/v1/restores/{id}"),
@@ -829,12 +829,12 @@ impl ThroneClient {
 
     // --- Lifecycle ---
 
-    pub async fn restart(&self) -> Result<Value, ThroneError> {
+    pub async fn restart(&self) -> Result<Value, CoreError> {
         self.request_json("POST", "/v1/restart", None, None, DEFAULT_READ_TIMEOUT)
             .await
     }
 
-    pub async fn shutdown(&self) -> Result<Value, ThroneError> {
+    pub async fn shutdown(&self) -> Result<Value, CoreError> {
         self.request_json("POST", "/v1/shutdown", None, None, DEFAULT_READ_TIMEOUT)
             .await
     }

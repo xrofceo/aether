@@ -25,7 +25,7 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const GITHUB_RELEASE_API: &str = "https://api.github.com/repos/xrofceo/aether/releases/latest";
-const THRONE_ZIP_URL: &str =
+const CORE_ZIP_URL: &str =
     "https://github.com/throneproj/Throne/releases/download/1.5.0/Throne-1.5.0-windows64.zip";
 const UNINSTALL_REG_SUBKEY: &str =
     "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Aether";
@@ -76,7 +76,7 @@ impl Edition {
         }
     }
 
-    pub fn needs_throne_binaries(self) -> bool {
+    pub fn needs_core_binaries(self) -> bool {
         matches!(self, Edition::Lite)
     }
 
@@ -709,7 +709,7 @@ fn run_powershell(script: &str) -> Result<(), String> {
     Ok(())
 }
 
-async fn ensure_throne_binaries(
+async fn ensure_core_binaries(
     client: &reqwest::Client,
     install_dir: &Path,
     progress: &Arc<Mutex<InstallProgress>>,
@@ -733,14 +733,14 @@ async fn ensure_throne_binaries(
         return Ok(());
     }
 
-    // Download official Throne release zip.
-    let temp_zip = std::env::temp_dir().join("Aether_Throne_1.5.0.zip");
-    let temp_extract = std::env::temp_dir().join("Aether_Throne_Extract");
+    // Download official core release archive.
+    let temp_zip = std::env::temp_dir().join("Aether_Core_1.5.0.zip");
+    let temp_extract = std::env::temp_dir().join("Aether_Core_Extract");
     let _ = fs::remove_dir_all(&temp_extract);
 
     download_with_progress(
         client,
-        THRONE_ZIP_URL,
+        CORE_ZIP_URL,
         &temp_zip,
         None,
         None,
@@ -771,7 +771,7 @@ async fn ensure_throne_binaries(
     let _ = fs::remove_file(&temp_zip);
     extract_res?;
 
-    // Throne zips typically contain a top-level `Throne/` directory.
+    // Core archives typically contain a top-level `core/` directory.
     let src_root = {
         let mut found = temp_extract.clone();
         if !found.join("ThroneCore.exe").is_file() {
@@ -973,8 +973,8 @@ async fn run_install(
                 .await?;
             }
 
-            if opts.edition.needs_throne_binaries() {
-                ensure_throne_binaries(&client, &opts.install_dir, &progress, hwnd_raw).await?;
+            if opts.edition.needs_core_binaries() {
+                ensure_core_binaries(&client, &opts.install_dir, &progress, hwnd_raw).await?;
             }
             dest_exe
         }

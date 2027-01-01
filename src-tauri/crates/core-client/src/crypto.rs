@@ -7,7 +7,7 @@ use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
-use crate::error::ThroneError;
+use crate::error::CoreError;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -22,17 +22,17 @@ pub const MAX_S2C_FRAME_LEN: usize = 67_108_864;
 const C2S_LABEL: &[u8] = b"throne-api/1 c2s";
 const S2C_LABEL: &[u8] = b"throne-api/1 s2c";
 
-/// Parses an unpadded base64url (RFC 4648 §5) 32-byte Throne key, ignoring surrounding whitespace.
-pub fn parse_key_str(text: &str) -> Result<[u8; KEY_LEN], ThroneError> {
+/// Parses an unpadded base64url (RFC 4648 §5) 32-byte Core key, ignoring surrounding whitespace.
+pub fn parse_key_str(text: &str) -> Result<[u8; KEY_LEN], CoreError> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        return Err(ThroneError::InvalidKey("key is empty".to_string()));
+        return Err(CoreError::InvalidKey("key is empty".to_string()));
     }
     let decoded = URL_SAFE_NO_PAD
         .decode(trimmed)
-        .map_err(|e| ThroneError::InvalidKey(format!("invalid base64url: {e}")))?;
+        .map_err(|e| CoreError::InvalidKey(format!("invalid base64url: {e}")))?;
     if decoded.len() != KEY_LEN {
-        return Err(ThroneError::InvalidKey(format!(
+        return Err(CoreError::InvalidKey(format!(
             "expected {KEY_LEN} bytes, got {}",
             decoded.len()
         )));
@@ -42,10 +42,10 @@ pub fn parse_key_str(text: &str) -> Result<[u8; KEY_LEN], ThroneError> {
     Ok(key)
 }
 
-/// Reads and parses a Throne API key from disk.
-pub fn load_key_file(path: &Path) -> Result<[u8; KEY_LEN], ThroneError> {
+/// Reads and parses a Core API key from disk.
+pub fn load_key_file(path: &Path) -> Result<[u8; KEY_LEN], CoreError> {
     let content = std::fs::read_to_string(path)
-        .map_err(|e| ThroneError::KeyFileIo(format!("{}: {e}", path.display())))?;
+        .map_err(|e| CoreError::KeyFileIo(format!("{}: {e}", path.display())))?;
     parse_key_str(&content)
 }
 
@@ -83,20 +83,20 @@ pub fn seal_frame(
     counter: u64,
     plaintext: &[u8],
     max_len: usize,
-) -> Result<Vec<u8>, ThroneError> {
+) -> Result<Vec<u8>, CoreError> {
     let sealed_len = plaintext.len().checked_add(MIN_FRAME_LEN).ok_or_else(|| {
-        ThroneError::FrameTooLarge {
+        CoreError::FrameTooLarge {
             len: u32::MAX,
             max: max_len,
         }
     })?;
     if sealed_len > max_len {
-        return Err(ThroneError::FrameTooLarge {
+        return Err(CoreError::FrameTooLarge {
             len: sealed_len.min(u32::MAX as usize) as u32,
             max: max_len,
         });
     }
-    let len_u32 = u32::try_from(sealed_len).map_err(|_| ThroneError::FrameTooLarge {
+    let len_u32 = u32::try_from(sealed_len).map_err(|_| CoreError::FrameTooLarge {
         len: u32::MAX,
         max: max_len,
     })?;
@@ -112,7 +112,7 @@ pub fn seal_frame(
                 aad: &len_bytes,
             },
         )
-        .map_err(|_| ThroneError::Protocol("ChaCha20-Poly1305 encryption failed".to_string()))?;
+        .map_err(|_| CoreError::Protocol("ChaCha20-Poly1305 encryption failed".to_string()))?;
 
     let mut wire = Vec::with_capacity(4 + sealed.len());
     wire.extend_from_slice(&len_bytes);
@@ -127,16 +127,16 @@ pub fn open_frame_parts(
     len_bytes: [u8; 4],
     sealed: &[u8],
     max_len: usize,
-) -> Result<Vec<u8>, ThroneError> {
+) -> Result<Vec<u8>, CoreError> {
     let len = u32::from_be_bytes(len_bytes);
     if (len as usize) < MIN_FRAME_LEN {
-        return Err(ThroneError::FrameTooShort(len));
+        return Err(CoreError::FrameTooShort(len));
     }
     if (len as usize) > max_len {
-        return Err(ThroneError::FrameTooLarge { len, max: max_len });
+        return Err(CoreError::FrameTooLarge { len, max: max_len });
     }
     if sealed.len() != len as usize {
-        return Err(ThroneError::Protocol(format!(
+        return Err(CoreError::Protocol(format!(
             "frame payload length mismatch: header={len}, actual={}",
             sealed.len()
         )));
@@ -152,7 +152,7 @@ pub fn open_frame_parts(
                 aad: &len_bytes,
             },
         )
-        .map_err(|_| ThroneError::AuthFailed)
+        .map_err(|_| CoreError::AuthFailed)
 }
 
 /// Opens a complete wire frame (`length || sealed`).
@@ -161,9 +161,9 @@ pub fn open_frame(
     counter: u64,
     wire: &[u8],
     max_len: usize,
-) -> Result<Vec<u8>, ThroneError> {
+) -> Result<Vec<u8>, CoreError> {
     if wire.len() < 4 {
-        return Err(ThroneError::Protocol(format!(
+        return Err(CoreError::Protocol(format!(
             "frame too short for length header: {} bytes",
             wire.len()
         )));

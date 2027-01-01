@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
-use throne_client::{load_key_file, ClientConfig, ThroneClient, DEFAULT_PORT, PROTOCOL_VERSION};
+use core_client::{load_key_file, ClientConfig, CoreClient, DEFAULT_PORT, PROTOCOL_VERSION};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
@@ -148,7 +148,7 @@ impl Drop for RunningSidecar {
 }
 
 struct ClientCache {
-    client: ThroneClient,
+    client: CoreClient,
     config: ClientConfig,
     data_dir: PathBuf,
 }
@@ -182,7 +182,7 @@ impl SidecarManager {
             .unwrap_or_default()
     }
 
-    pub fn client(&self) -> Result<ThroneClient, String> {
+    pub fn client(&self) -> Result<CoreClient, String> {
         self.client_cache
             .read()
             .map_err(|_| "sidecar client lock poisoned".to_string())?
@@ -253,7 +253,7 @@ impl SidecarManager {
             return Err(msg);
         }
 
-        let data_dir = shared_throne_data_dir()?;
+        let data_dir = shared_core_data_dir()?;
 
         self.set_status(SidecarInfo {
             state: SidecarState::Starting,
@@ -364,14 +364,14 @@ pub fn shared_app_data_dir() -> Result<PathBuf, String> {
 }
 
 /// Returns `%LOCALAPPDATA%\app.aether.vpn\throne-data`.
-pub fn shared_throne_data_dir() -> Result<PathBuf, String> {
+pub fn shared_core_data_dir() -> Result<PathBuf, String> {
     Ok(strip_verbatim_prefix(
         &shared_app_data_dir()?.join("throne-data"),
     ))
 }
 
 /// Strips Windows extended-length verbatim path prefixes (`\\?\` and `\\?\UNC\`)
-/// so external executables like `Throne.exe`, `current_dir`, and `wintun.dll`
+/// so external executables, `current_dir`, and `wintun.dll`
 /// always receive standard Win32 paths.
 pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     #[cfg(windows)]
@@ -458,7 +458,7 @@ async fn spawn_and_wait(
     (
         Child,
         Option<WinJobObject>,
-        ThroneClient,
+        CoreClient,
         ClientConfig,
         SidecarInfo,
     ),
@@ -475,10 +475,10 @@ async fn spawn_and_wait(
     })?;
 
     let rpc_port = select_rpc_port()?;
-    let throne_exe = strip_verbatim_prefix(&bin_dir.join("Throne.exe"));
+    let core_exe = strip_verbatim_prefix(&bin_dir.join("Throne.exe"));
     let listen_addr = format!("127.0.0.1:{rpc_port}");
 
-    let mut cmd = Command::new(&throne_exe);
+    let mut cmd = Command::new(&core_exe);
     cmd.current_dir(&bin_dir)
         .arg("--headless")
         .arg("--data-dir")
@@ -500,7 +500,7 @@ async fn spawn_and_wait(
 
     let mut child = cmd
         .spawn()
-        .map_err(|err| format!("failed to spawn {}: {err}", throne_exe.display()))?;
+        .map_err(|err| format!("failed to spawn {}: {err}", core_exe.display()))?;
 
     let pid = child.id();
 
@@ -553,9 +553,9 @@ async fn wait_for_ready(
     child: &mut Child,
     key_path: &Path,
     rpc_port: u16,
-) -> Result<(ThroneClient, ClientConfig), String> {
+) -> Result<(CoreClient, ClientConfig), String> {
     let deadline = Instant::now() + STARTUP_TIMEOUT;
-    let mut cached_client: Option<(ThroneClient, ClientConfig)> = None;
+    let mut cached_client: Option<(CoreClient, ClientConfig)> = None;
     let mut last_err = String::from("waiting for api.key");
 
     while Instant::now() < deadline {
@@ -572,7 +572,7 @@ async fn wait_for_ready(
             match load_key_file(key_path) {
                 Ok(key) => {
                     let config = ClientConfig::localhost(rpc_port, key);
-                    let client = ThroneClient::new(config.clone());
+                    let client = CoreClient::new(config.clone());
                     cached_client = Some((client, config));
                 }
                 Err(err) => {
@@ -604,7 +604,7 @@ async fn wait_for_ready(
     ))
 }
 
-async fn terminate_process(child: &mut Option<Child>, client: Option<&ThroneClient>) {
+async fn terminate_process(child: &mut Option<Child>, client: Option<&CoreClient>) {
     if let Some(rpc_client) = client {
         let _ = tokio::time::timeout(SHUTDOWN_RPC_TIMEOUT, rpc_client.shutdown()).await;
     }

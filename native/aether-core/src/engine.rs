@@ -6,9 +6,9 @@ use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use throne_client::{
-    EventStreamClient, LogLine, LogStreamClient, Profile as ThroneProfile, Status as ThroneStatus,
-    ThroneClient,
+use core_client::{
+    EventStreamClient, LogLine, LogStreamClient, Profile as CoreProfile, Status as CoreStatus,
+    CoreClient,
 };
 use tokio::sync::watch;
 
@@ -931,7 +931,7 @@ async fn connect_profile_async(inner: &EngineInner, id: i64) {
     }
 }
 
-async fn refresh_all_async(inner: &EngineInner, client: &ThroneClient) {
+async fn refresh_all_async(inner: &EngineInner, client: &CoreClient) {
     if let Ok(status) = client.get_status().await {
         apply_status(inner, &status);
     }
@@ -940,7 +940,7 @@ async fn refresh_all_async(inner: &EngineInner, client: &ThroneClient) {
     refresh_routes_async(inner, client).await;
 }
 
-async fn refresh_groups_async(inner: &EngineInner, client: &ThroneClient) {
+async fn refresh_groups_async(inner: &EngineInner, client: &CoreClient) {
     if let Ok(groups) = client.list_groups().await {
         let mapped: Vec<SimpleGroup> = groups
             .into_iter()
@@ -955,7 +955,7 @@ async fn refresh_groups_async(inner: &EngineInner, client: &ThroneClient) {
     }
 }
 
-async fn refresh_profiles_async(inner: &EngineInner, client: &ThroneClient) {
+async fn refresh_profiles_async(inner: &EngineInner, client: &CoreClient) {
     if let Ok(profiles) = client.list_profiles(None, None, None).await {
         let mapped: Vec<SimpleProfile> = profiles.iter().map(map_simple_profile).collect();
         update_snapshot(inner, |s| {
@@ -970,7 +970,7 @@ async fn refresh_profiles_async(inner: &EngineInner, client: &ThroneClient) {
     }
 }
 
-async fn refresh_routes_async(inner: &EngineInner, client: &ThroneClient) {
+async fn refresh_routes_async(inner: &EngineInner, client: &CoreClient) {
     if let Ok(routes) = client.list_routes().await {
         let mut out = Vec::with_capacity(routes.len());
         for r in routes {
@@ -1003,7 +1003,7 @@ async fn refresh_routes_async(inner: &EngineInner, client: &ThroneClient) {
     }
 }
 
-fn apply_status(inner: &EngineInner, status: &ThroneStatus) {
+fn apply_status(inner: &EngineInner, status: &CoreStatus) {
     let conn_state = map_connection_state(&status.state);
     let is_connected = conn_state == "connected";
     set_connected_since(inner, is_connected);
@@ -1043,9 +1043,9 @@ fn apply_status(inner: &EngineInner, status: &ThroneStatus) {
 }
 
 async fn run_latency_test_async(
-    client: &ThroneClient,
+    client: &CoreClient,
     profile_ids: &[i64],
-) -> Result<Vec<ThroneProfile>, String> {
+) -> Result<Vec<CoreProfile>, String> {
     let body = json!({
         "kind": "latency",
         "profiles": profile_ids,
@@ -1181,7 +1181,7 @@ fn parse_country_and_city(name: &str, country_hint: &str) -> (String, String) {
     (String::new(), trimmed.to_string())
 }
 
-fn format_display_name(p: &ThroneProfile) -> String {
+fn format_display_name(p: &CoreProfile) -> String {
     let (country_code, city) = parse_country_and_city(&p.name, &p.country);
     if !country_code.is_empty() && city != p.name {
         format!("{country_code} · {city}")
@@ -1206,7 +1206,7 @@ fn parse_host_port(addr: &str) -> (String, u16) {
     (trimmed.to_string(), 0)
 }
 
-fn map_simple_profile(p: &ThroneProfile) -> SimpleProfile {
+fn map_simple_profile(p: &CoreProfile) -> SimpleProfile {
     let (address, port) = parse_host_port(&p.address);
     SimpleProfile {
         id: p.id,

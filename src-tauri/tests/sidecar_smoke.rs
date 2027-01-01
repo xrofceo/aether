@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 #[tokio::test]
-#[ignore = "spawns real Headless Throne.exe sidecar from src-tauri/binaries"]
+#[ignore = "spawns real core runtime sidecar from src-tauri/binaries"]
 async fn live_headless_sidecar_smoke_test() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let bin_dir = manifest_dir.join("binaries");
@@ -20,7 +20,7 @@ async fn live_headless_sidecar_smoke_test() {
 
     let (handle, client) = aether_lib::sidecar::start_standalone(bin_dir, temp_data_dir.clone())
         .await
-        .expect("start standalone headless Throne sidecar");
+        .expect("start standalone headless core sidecar");
 
     let sidecar_status = handle.status();
     println!("sidecar_status = {sidecar_status:?}");
@@ -31,10 +31,10 @@ async fn live_headless_sidecar_smoke_test() {
         .get_status()
         .await
         .expect("GET /v1/status over encrypted ChaCha20-Poly1305 RPC");
-    println!("throne status = {status:?}");
+    println!("core status = {status:?}");
     assert!(
         status.capabilities.headless,
-        "Throne must report capabilities.headless == true"
+        "Core must report capabilities.headless == true"
     );
 
     handle.shutdown().await;

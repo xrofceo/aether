@@ -1,11 +1,11 @@
 import { isTauriEnv } from '../lib/windowBridge';
-import { mockThroneApi } from './mockThroneApi';
-import { tauriThroneApi } from './tauriThroneApi';
-import type { ThroneAdapter } from './throneAdapter';
+import { mockCoreApi } from './mockCoreApi';
+import { tauriCoreApi } from './tauriCoreApi';
+import type { CoreAdapter } from './coreAdapter';
 
-export function getThroneAdapter(): ThroneAdapter {
-  return isTauriEnv() ? tauriThroneApi : mockThroneApi;
+export function getCoreAdapter(): CoreAdapter {
+  return isTauriEnv() ? tauriCoreApi : mockCoreApi;
 }
 
-export { mockThroneApi, tauriThroneApi };
-export * from './throneAdapter';
+export { mockCoreApi, tauriCoreApi };
+export * from './coreAdapter';

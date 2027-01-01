@@ -10,13 +10,13 @@ import type {
   RouteProfile,
   RouteRule,
   RouteSimple,
-  ThroneAdapter,
-  ThroneEventMap,
-  ThroneModes,
-  ThroneStatus,
+  CoreAdapter,
+  CoreEventMap,
+  CoreModes,
+  CoreStatus,
   UrlTestJob,
   UrlTestResult,
-} from './throneAdapter';
+} from './coreAdapter';
 
 const INITIAL_PROFILES: Profile[] = [
   {
@@ -236,7 +236,7 @@ function detectProtocolFromUri(uri: string): ProtocolType {
   return 'OTHER';
 }
 
-export class MockThroneApi implements ThroneAdapter {
+export class MockCoreApi implements CoreAdapter {
   private profiles: Profile[] = INITIAL_PROFILES.map((p) => ({ ...p }));
   private groups: ProfileGroup[] = INITIAL_GROUPS.map((g) => ({ ...g }));
   private routes: RouteProfile[] = INITIAL_ROUTES.map((r) => ({
@@ -244,7 +244,7 @@ export class MockThroneApi implements ThroneAdapter {
     rules: r.rules.map((rule) => ({ ...rule })),
   }));
   private settings: AppSettings = { ...INITIAL_SETTINGS };
-  private modes: ThroneModes = {
+  private modes: CoreModes = {
     tunEnabled: true,
     systemProxyEnabled: false,
     allowLan: false,
@@ -268,7 +268,7 @@ export class MockThroneApi implements ThroneAdapter {
   private downloadSpeedBps = 0;
   private speedPhase = 0;
 
-  private listeners: { [K in keyof ThroneEventMap]: Set<(payload: ThroneEventMap[K]) => void> } = {
+  private listeners: { [K in keyof CoreEventMap]: Set<(payload: CoreEventMap[K]) => void> } = {
     status: new Set(),
     stats: new Set(),
     logs: new Set(),
@@ -279,7 +279,7 @@ export class MockThroneApi implements ThroneAdapter {
   constructor() {
     const t0 = Date.now() - 48_000;
     const seed: Array<{ offset: number; level: LogEntry['level']; source: string; message: string }> = [
-      { offset: 0, level: 'info', source: 'api', message: 'Headless Throne control channel bound to 127.0.0.1:9095 (mock).' },
+      { offset: 0, level: 'info', source: 'api', message: 'Aether Core control channel bound to 127.0.0.1:9095 (mock).' },
       { offset: 9_000, level: 'info', source: 'core', message: 'Loaded sing-box 1.11.0 routing engine with 2 geo assets.' },
       { offset: 19_000, level: 'info', source: 'sub', message: 'Synchronized subscription "Aether Core" (6 profiles).' },
       { offset: 31_000, level: 'warn', source: 'tun', message: 'System proxy is unavailable in headless mode; using TUN interface.' },
@@ -297,7 +297,7 @@ export class MockThroneApi implements ThroneAdapter {
     this.startStatsTicker();
   }
 
-  private emit<K extends keyof ThroneEventMap>(event: K, payload: ThroneEventMap[K]): void {
+  private emit<K extends keyof CoreEventMap>(event: K, payload: CoreEventMap[K]): void {
     for (const listener of this.listeners[event]) {
       listener(payload);
     }
@@ -332,7 +332,7 @@ export class MockThroneApi implements ThroneAdapter {
     };
   }
 
-  private buildStatus(): ThroneStatus {
+  private buildStatus(): CoreStatus {
     return {
       connectionState: this.connectionState,
       activeProfileId: this.activeProfileId,
@@ -363,11 +363,11 @@ export class MockThroneApi implements ThroneAdapter {
     }, 1000);
   }
 
-  async getStatus(): Promise<ThroneStatus> {
+  async getStatus(): Promise<CoreStatus> {
     return this.buildStatus();
   }
 
-  async connect(profileId: number): Promise<ThroneStatus> {
+  async connect(profileId: number): Promise<CoreStatus> {
     const profile = this.profiles.find((p) => p.id === profileId);
     if (!profile) {
       throw new Error(`Profile ${profileId} not found`);
@@ -437,7 +437,7 @@ export class MockThroneApi implements ThroneAdapter {
     return status;
   }
 
-  async disconnect(): Promise<ThroneStatus> {
+  async disconnect(): Promise<CoreStatus> {
     this.connectionState = 'disconnecting';
     this.emit('status', this.buildStatus());
     await delay(280);
@@ -453,7 +453,7 @@ export class MockThroneApi implements ThroneAdapter {
     return status;
   }
 
-  async setModes(modes: Partial<ThroneModes>): Promise<ThroneModes> {
+  async setModes(modes: Partial<CoreModes>): Promise<CoreModes> {
     this.modes = { ...this.modes, ...modes };
     this.pushLog(
       'info',
@@ -759,7 +759,7 @@ export class MockThroneApi implements ThroneAdapter {
   }
 
   async restartCore(): Promise<void> {
-    this.pushLog('warn', 'core', 'Restarting Headless Throne core process...');
+    this.pushLog('warn', 'core', 'Restarting Aether Core core process...');
     await delay(650);
     this.pushLog('info', 'core', 'Core restarted cleanly (mock).');
   }
@@ -793,9 +793,9 @@ export class MockThroneApi implements ThroneAdapter {
     this.pushLog('info', 'backup', 'Restored configuration snapshot.');
   }
 
-  subscribe<K extends keyof ThroneEventMap>(
+  subscribe<K extends keyof CoreEventMap>(
     event: K,
-    listener: (payload: ThroneEventMap[K]) => void,
+    listener: (payload: CoreEventMap[K]) => void,
   ): () => void {
     this.listeners[event].add(listener);
     return () => {
@@ -804,4 +804,4 @@ export class MockThroneApi implements ThroneAdapter {
   }
 }
 
-export const mockThroneApi: ThroneAdapter = new MockThroneApi();
+export const mockCoreApi: CoreAdapter = new MockCoreApi();

@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import type { SidecarStatusPayload } from '../api/throneAdapter';
+import type { SidecarStatusPayload } from '../api/coreAdapter';
 
 export type WindowMode = 'compact' | 'pro' | 'mini';
 

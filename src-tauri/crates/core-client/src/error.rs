@@ -1,17 +1,17 @@
 use thiserror::Error;
 
-/// Errors returned by the Throne encrypted RPC client.
+/// Errors returned by the Core encrypted RPC client.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum ThroneError {
-    #[error("not connected to Throne RPC")]
+pub enum CoreError {
+    #[error("not connected to Core RPC")]
     NotConnected,
-    #[error("invalid Throne RPC key: {0}")]
+    #[error("invalid Core RPC key: {0}")]
     InvalidKey(String),
-    #[error("failed to read Throne key file: {0}")]
+    #[error("failed to read Core key file: {0}")]
     KeyFileIo(String),
-    #[error("Throne handshake timed out")]
+    #[error("Core handshake timed out")]
     HandshakeTimeout,
-    #[error("Throne RPC request timed out")]
+    #[error("Core RPC request timed out")]
     Timeout,
     #[error("frame length too short: {0} bytes (minimum 16)")]
     FrameTooShort(u32),
@@ -27,7 +27,7 @@ pub enum ThroneError {
     Protocol(String),
     #[error("JSON error: {0}")]
     Json(String),
-    #[error("Throne API error {status} ({code}): {message}")]
+    #[error("Core API error {status} ({code}): {message}")]
     Api {
         status: u16,
         code: String,

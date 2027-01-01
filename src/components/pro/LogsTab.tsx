@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAether } from '../../state/AetherContext';
-import type { LogEntry, LogLevel } from '../../api/throneAdapter';
+import type { LogEntry, LogLevel } from '../../api/coreAdapter';
 
 type LogFilter = 'all' | 'info' | 'warn' | 'error';
 

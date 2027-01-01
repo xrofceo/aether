@@ -12,18 +12,18 @@ import type {
   RouteRule,
   RouteSimple,
   SidecarStatusPayload,
-  ThroneAdapter,
-  ThroneEventMap,
-  ThroneModes,
-  ThroneStatus,
+  CoreAdapter,
+  CoreEventMap,
+  CoreModes,
+  CoreStatus,
   UrlTestJob,
-} from './throneAdapter';
+} from './coreAdapter';
 
 type ListenerMap = {
-  [K in keyof ThroneEventMap]: Set<(payload: ThroneEventMap[K]) => void>;
+  [K in keyof CoreEventMap]: Set<(payload: CoreEventMap[K]) => void>;
 };
 
-class TauriThroneApi implements ThroneAdapter {
+class TauriCoreApi implements CoreAdapter {
   private listeners: ListenerMap = {
     status: new Set(),
     stats: new Set(),
@@ -34,11 +34,11 @@ class TauriThroneApi implements ThroneAdapter {
 
   private eventBindingsPromise: Promise<void> | null = null;
   private unlistenFns: UnlistenFn[] = [];
-  private activeStatus: ThroneStatus | null = null;
+  private activeStatus: CoreStatus | null = null;
 
-  private emit<K extends keyof ThroneEventMap>(
+  private emit<K extends keyof CoreEventMap>(
     event: K,
-    payload: ThroneEventMap[K],
+    payload: CoreEventMap[K],
   ): void {
     for (const listener of this.listeners[event]) {
       listener(payload);
@@ -141,32 +141,32 @@ class TauriThroneApi implements ThroneAdapter {
     })();
   }
 
-  async getStatus(): Promise<ThroneStatus> {
+  async getStatus(): Promise<CoreStatus> {
     this.ensureEventBindings();
-    const status = await invoke<ThroneStatus>('throne_get_status');
+    const status = await invoke<CoreStatus>('core_get_status');
     this.activeStatus = status;
     return status;
   }
 
-  async connect(profileId: number): Promise<ThroneStatus> {
+  async connect(profileId: number): Promise<CoreStatus> {
     this.ensureEventBindings();
-    const status = await invoke<ThroneStatus>('throne_connect', { profileId });
-    this.activeStatus = status;
-    this.emit('status', status);
-    return status;
-  }
-
-  async disconnect(): Promise<ThroneStatus> {
-    this.ensureEventBindings();
-    const status = await invoke<ThroneStatus>('throne_disconnect');
+    const status = await invoke<CoreStatus>('core_connect', { profileId });
     this.activeStatus = status;
     this.emit('status', status);
     return status;
   }
 
-  async setModes(modes: Partial<ThroneModes>): Promise<ThroneModes> {
+  async disconnect(): Promise<CoreStatus> {
     this.ensureEventBindings();
-    const nextModes = await invoke<ThroneModes>('throne_set_modes', { modes });
+    const status = await invoke<CoreStatus>('core_disconnect');
+    this.activeStatus = status;
+    this.emit('status', status);
+    return status;
+  }
+
+  async setModes(modes: Partial<CoreModes>): Promise<CoreModes> {
+    this.ensureEventBindings();
+    const nextModes = await invoke<CoreModes>('core_set_modes', { modes });
     if (this.activeStatus) {
       this.activeStatus = { ...this.activeStatus, modes: nextModes };
       this.emit('status', this.activeStatus);
@@ -179,47 +179,47 @@ class TauriThroneApi implements ThroneAdapter {
   }
 
   async listGroups(): Promise<ProfileGroup[]> {
-    return invoke<ProfileGroup[]>('throne_list_groups');
+    return invoke<ProfileGroup[]>('core_list_groups');
   }
 
   async listProfiles(groupId?: number): Promise<Profile[]> {
-    return invoke<Profile[]>('throne_list_profiles', {
+    return invoke<Profile[]>('core_list_profiles', {
       groupId: groupId ?? null,
     });
   }
 
   async importProfile(uri: string, groupId?: number): Promise<Profile> {
-    return invoke<Profile>('throne_import_profile', {
+    return invoke<Profile>('core_import_profile', {
       uri,
       groupId: groupId ?? null,
     });
   }
 
   async deleteProfile(profileId: number): Promise<void> {
-    await invoke<void>('throne_delete_profile', { profileId });
+    await invoke<void>('core_delete_profile', { profileId });
   }
 
   async updateSubscription(groupId: number): Promise<ProfileGroup> {
-    return invoke<ProfileGroup>('throne_update_subscription', { groupId });
+    return invoke<ProfileGroup>('core_update_subscription', { groupId });
   }
 
   async addGroup(name: string, url?: string): Promise<ProfileGroup> {
-    return invoke<ProfileGroup>('throne_add_group', {
+    return invoke<ProfileGroup>('core_add_group', {
       name,
       url: url ?? null,
     });
   }
 
   async deleteGroup(groupId: number): Promise<void> {
-    await invoke<void>('throne_delete_group', { groupId });
+    await invoke<void>('core_delete_group', { groupId });
   }
 
   async listRouteProfiles(): Promise<RouteProfile[]> {
-    return invoke<RouteProfile[]>('throne_list_route_profiles');
+    return invoke<RouteProfile[]>('core_list_route_profiles');
   }
 
   async setActiveRouteProfile(routeProfileId: number): Promise<RouteProfile> {
-    return invoke<RouteProfile>('throne_set_active_route_profile', {
+    return invoke<RouteProfile>('core_set_active_route_profile', {
       routeProfileId,
     });
   }
@@ -228,7 +228,7 @@ class TauriThroneApi implements ThroneAdapter {
     name: string,
     defaultOutbound = -1,
   ): Promise<RouteProfile> {
-    return invoke<RouteProfile>('throne_create_route_profile', {
+    return invoke<RouteProfile>('core_create_route_profile', {
       name,
       defaultOutbound,
     });
@@ -239,7 +239,7 @@ class TauriThroneApi implements ThroneAdapter {
     simple: Partial<RouteSimple>,
     defaultOutbound?: number,
   ): Promise<RouteProfile> {
-    return invoke<RouteProfile>('throne_update_route_simple', {
+    return invoke<RouteProfile>('core_update_route_simple', {
       routeProfileId,
       simple,
       defaultOutbound: defaultOutbound ?? null,
@@ -247,25 +247,25 @@ class TauriThroneApi implements ThroneAdapter {
   }
 
   async deleteRouteProfile(routeProfileId: number): Promise<void> {
-    await invoke<void>('throne_delete_route_profile', { routeProfileId });
+    await invoke<void>('core_delete_route_profile', { routeProfileId });
   }
 
   async saveRouteRule(
     routeProfileId: number,
     rule: RouteRule,
   ): Promise<RouteProfile> {
-    return invoke<RouteProfile>('throne_save_route_rule', {
+    return invoke<RouteProfile>('core_save_route_rule', {
       routeProfileId,
       rule,
     });
   }
 
   async updateRuleSets(): Promise<string> {
-    return invoke<string>('throne_update_rule_sets');
+    return invoke<string>('core_update_rule_sets');
   }
 
   async updateGeoAssets(): Promise<string> {
-    return invoke<string>('throne_update_geo_assets');
+    return invoke<string>('core_update_geo_assets');
   }
 
   async startUrlTest(
@@ -280,7 +280,7 @@ class TauriThroneApi implements ThroneAdapter {
       : null;
 
     try {
-      const finalJob = await invoke<UrlTestJob>('throne_start_url_test', {
+      const finalJob = await invoke<UrlTestJob>('core_start_url_test', {
         profileIds: profileIds ?? null,
       });
       this.emit('urlTest', finalJob);
@@ -291,66 +291,66 @@ class TauriThroneApi implements ThroneAdapter {
   }
 
   async cancelUrlTest(jobId: string): Promise<void> {
-    await invoke<void>('throne_cancel_url_test', { jobId });
+    await invoke<void>('core_cancel_url_test', { jobId });
   }
 
   async getLiveStats(): Promise<LiveStats> {
-    return invoke<LiveStats>('throne_get_live_stats');
+    return invoke<LiveStats>('core_get_live_stats');
   }
 
   async listConnections(): Promise<ActiveConnection[]> {
     const connections = await invoke<ActiveConnection[]>(
-      'throne_list_connections',
+      'core_list_connections',
     );
     this.emit('connections', connections);
     return connections;
   }
 
   async closeConnection(connectionId: string): Promise<void> {
-    await invoke<void>('throne_close_connection', { connectionId });
+    await invoke<void>('core_close_connection', { connectionId });
     const connections = await this.listConnections();
     this.emit('connections', connections);
   }
 
   async getLogs(limit?: number): Promise<LogEntry[]> {
-    return invoke<LogEntry[]>('throne_get_logs', {
+    return invoke<LogEntry[]>('core_get_logs', {
       limit: limit ?? null,
     });
   }
 
   async clearLogs(): Promise<void> {
-    await invoke<void>('throne_clear_logs');
+    await invoke<void>('core_clear_logs');
   }
 
   async getSettings(): Promise<AppSettings> {
-    return invoke<AppSettings>('throne_get_settings');
+    return invoke<AppSettings>('core_get_settings');
   }
 
   async updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
-    return invoke<AppSettings>('throne_update_settings', { patch });
+    return invoke<AppSettings>('core_update_settings', { patch });
   }
 
   async registerWarp(): Promise<{ registered: boolean; endpoint: string }> {
     return invoke<{ registered: boolean; endpoint: string }>(
-      'throne_register_warp',
+      'core_register_warp',
     );
   }
 
   async restartCore(): Promise<void> {
-    await invoke<void>('throne_restart_core');
+    await invoke<void>('core_restart_core');
   }
 
   async exportBackup(): Promise<string> {
-    return invoke<string>('throne_export_backup');
+    return invoke<string>('core_export_backup');
   }
 
   async restoreBackup(json: string): Promise<void> {
-    await invoke<void>('throne_restore_backup', { json });
+    await invoke<void>('core_restore_backup', { json });
   }
 
-  subscribe<K extends keyof ThroneEventMap>(
+  subscribe<K extends keyof CoreEventMap>(
     event: K,
-    listener: (payload: ThroneEventMap[K]) => void,
+    listener: (payload: CoreEventMap[K]) => void,
   ): () => void {
     this.ensureEventBindings();
     const bucket = this.listeners[event];
@@ -361,4 +361,4 @@ class TauriThroneApi implements ThroneAdapter {
   }
 }
 
-export const tauriThroneApi = new TauriThroneApi();
+export const tauriCoreApi = new TauriCoreApi();

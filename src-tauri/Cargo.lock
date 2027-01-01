@@ -28,6 +28,7 @@ dependencies = [
 name = "aether"
 version = "0.3.2"
 dependencies = [
+ "core-client",
  "futures-util",
  "reqwest",
  "serde",
@@ -38,7 +39,6 @@ dependencies = [
  "tauri-plugin-deep-link",
  "tauri-plugin-shell",
  "tauri-plugin-single-instance",
- "throne-client",
  "tokio",
  "windows-sys 0.59.0",
 ]
@@ -560,6 +560,22 @@ checksum = "6d1051564d50bd034562c2205b1757823903e6bdf5f9cc4b0bb1d3d757889010"
 dependencies = [
  "time",
  "version_check",
+]
+
+[[package]]
+name = "core-client"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "hex",
+ "hmac",
+ "rand",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.28",
+ "tokio",
 ]
 
 [[package]]
@@ -3823,22 +3839,6 @@ dependencies = [
  "quote",
  "syn 3.0.14",
  "unicode-ident",
-]
-
-[[package]]
-name = "throne-client"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "chacha20poly1305",
- "hex",
- "hmac",
- "rand",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.28",
- "tokio",
 ]
 
 [[package]]

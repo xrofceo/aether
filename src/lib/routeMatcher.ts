@@ -1,4 +1,4 @@
-import type { RouteAction, RouteProfile, RouteRule } from '../api/throneAdapter';
+import type { RouteAction, RouteProfile, RouteRule } from '../api/coreAdapter';
 
 export interface RouteMatchResult {
   input: string;

@@ -4,18 +4,18 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 
 use crate::client::ClientConfig;
-use crate::error::ThroneError;
-use crate::transport::{RpcRequest, ThroneConnection};
+use crate::error::CoreError;
+use crate::transport::{RpcRequest, CoreConnection};
 use crate::types::{EventsResponse, LogsResponse};
 
 const STREAM_TIMEOUT_MARGIN_SECS: u64 = 15;
 
 async fn send_stream_request<T: DeserializeOwned>(
     config: &ClientConfig,
-    conn_slot: &mut Option<ThroneConnection>,
+    conn_slot: &mut Option<CoreConnection>,
     req: &RpcRequest,
     read_timeout: Duration,
-) -> Result<T, ThroneError> {
+) -> Result<T, CoreError> {
     for attempt in 0..2 {
         let needs_connect = match conn_slot.as_ref() {
             None => true,
@@ -23,7 +23,7 @@ async fn send_stream_request<T: DeserializeOwned>(
         };
         if needs_connect {
             *conn_slot = None;
-            let conn = ThroneConnection::connect(&config.addr(), config.key).await?;
+            let conn = CoreConnection::connect(&config.addr(), config.key).await?;
             *conn_slot = Some(conn);
         }
 
@@ -32,16 +32,16 @@ async fn send_stream_request<T: DeserializeOwned>(
             Ok(resp) => {
                 if (200..300).contains(&resp.status) {
                     return serde_json::from_value(resp.body)
-                        .map_err(|e| ThroneError::Json(e.to_string()));
+                        .map_err(|e| CoreError::Json(e.to_string()));
                 }
                 if let Some(err) = resp.error {
-                    return Err(ThroneError::Api {
+                    return Err(CoreError::Api {
                         status: resp.status,
                         code: err.code,
                         message: err.message,
                     });
                 }
-                return Err(ThroneError::Api {
+                return Err(CoreError::Api {
                     status: resp.status,
                     code: "unknown".to_string(),
                     message: format!("HTTP {} with no error payload", resp.status),
@@ -49,7 +49,7 @@ async fn send_stream_request<T: DeserializeOwned>(
             }
             Err(err) => {
                 *conn_slot = None;
-                if attempt == 0 && matches!(err, ThroneError::Transport(_)) {
+                if attempt == 0 && matches!(err, CoreError::Transport(_)) {
                     continue;
                 }
                 return Err(err);
@@ -62,7 +62,7 @@ async fn send_stream_request<T: DeserializeOwned>(
 /// Dedicated long-poll client for `GET /v1/events` on its own TCP socket.
 pub struct EventStreamClient {
     config: ClientConfig,
-    conn: Option<ThroneConnection>,
+    conn: Option<CoreConnection>,
     instance: Option<String>,
     cursor: u64,
 }
@@ -90,7 +90,7 @@ impl EventStreamClient {
         self.cursor = 0;
     }
 
-    pub async fn next_events(&mut self, timeout_secs: u64) -> Result<EventsResponse, ThroneError> {
+    pub async fn next_events(&mut self, timeout_secs: u64) -> Result<EventsResponse, CoreError> {
         let mut query = BTreeMap::new();
         query.insert("timeout".to_string(), timeout_secs.to_string());
         if let Some(ref instance) = self.instance {
@@ -111,7 +111,7 @@ impl EventStreamClient {
 /// Dedicated long-poll client for `GET /v1/logs` on its own TCP socket.
 pub struct LogStreamClient {
     config: ClientConfig,
-    conn: Option<ThroneConnection>,
+    conn: Option<CoreConnection>,
     instance: Option<String>,
     cursor: u64,
 }
@@ -143,7 +143,7 @@ impl LogStreamClient {
         &mut self,
         limit: u32,
         timeout_secs: u64,
-    ) -> Result<LogsResponse, ThroneError> {
+    ) -> Result<LogsResponse, CoreError> {
         let mut query = BTreeMap::new();
         query.insert("limit".to_string(), limit.to_string());
         query.insert("timeout".to_string(), timeout_secs.to_string());

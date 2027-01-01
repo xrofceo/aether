@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { getThroneAdapter } from '../api';
+import { getCoreAdapter } from '../api';
 import type {
   ActiveConnection,
   AppSettings,
@@ -20,10 +20,10 @@ import type {
   RouteRule,
   RouteSimple,
   SidecarStatusPayload,
-  ThroneModes,
-  ThroneStatus,
+  CoreModes,
+  CoreStatus,
   UrlTestJob,
-} from '../api/throneAdapter';
+} from '../api/coreAdapter';
 import {
   checkForUpdates as nativeCheckForUpdates,
   checkIsElevated,
@@ -80,7 +80,7 @@ function extractImportUri(raw: string): string | null {
 }
 
 export interface AetherContextValue {
-  status: ThroneStatus | null;
+  status: CoreStatus | null;
   liveStats: LiveStats | null;
   profiles: Profile[];
   groups: ProfileGroup[];
@@ -117,7 +117,7 @@ export interface AetherContextValue {
   selectOptimalAndConnect: () => Promise<void>;
   importProfile: (uri: string, groupId?: number) => Promise<void>;
   deleteProfile: (profileId: number) => Promise<void>;
-  setModes: (patch: Partial<ThroneModes>) => Promise<void>;
+  setModes: (patch: Partial<CoreModes>) => Promise<void>;
   setActiveRouteProfile: (routeProfileId: number) => Promise<void>;
   createRouteProfile: (name: string, defaultOutbound?: number) => Promise<RouteProfile | null>;
   updateRouteSimple: (
@@ -175,10 +175,10 @@ export function getLatencyDotColor(latencyMs: number | null): string {
 }
 
 export function AetherProvider({ children }: { children: ReactNode }) {
-  const api = useMemo(() => getThroneAdapter(), []);
+  const api = useMemo(() => getCoreAdapter(), []);
   const nativeMode = isTauriEnv();
 
-  const [status, setStatus] = useState<ThroneStatus | null>(null);
+  const [status, setStatus] = useState<CoreStatus | null>(null);
   const [liveStats, setLiveStats] = useState<LiveStats | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [groups, setGroups] = useState<ProfileGroup[]>([]);
@@ -612,7 +612,7 @@ export function AetherProvider({ children }: { children: ReactNode }) {
   );
 
   const setModes = useCallback(
-    async (patch: Partial<ThroneModes>) => {
+    async (patch: Partial<CoreModes>) => {
       if (nativeMode && !isElevated && patch.tunEnabled === true) {
         setElevationPromptFor('tun');
         return;

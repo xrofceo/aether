@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Position, Size, State};
-use throne_client::{
-    EventStreamClient, LogLine, LogStreamClient, LogsResponse, Profile as ThroneProfile,
-    RouteDetail, RouteRule as ThroneRouteRule, Status as ThroneCoreStatus, ThroneClient,
+use core_client::{
+    EventStreamClient, LogLine, LogStreamClient, LogsResponse, Profile as CoreProfile,
+    RouteDetail, RouteRule as CoreRouteRule, Status as CoreCoreStatus, CoreClient,
 };
 use tokio::sync::watch;
 
@@ -139,7 +139,7 @@ impl RuntimeTracker {
 }
 
 // ============================================================================
-// Frontend DTOs (exact camelCase contract matching src/api/throneAdapter.ts)
+// Frontend DTOs (exact camelCase contract matching src/api/coreAdapter.ts)
 // ============================================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -284,7 +284,7 @@ pub struct LogEntryDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ThroneModesDto {
+pub struct CoreModesDto {
     pub tun_enabled: bool,
     pub system_proxy_enabled: bool,
     pub allow_lan: bool,
@@ -292,7 +292,7 @@ pub struct ThroneModesDto {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ThroneModesPatch {
+pub struct CoreModesPatch {
     pub tun_enabled: Option<bool>,
     pub system_proxy_enabled: Option<bool>,
     pub allow_lan: Option<bool>,
@@ -337,12 +337,12 @@ pub struct AppSettingsPatch {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ThroneStatusDto {
+pub struct CoreStatusDto {
     pub connection_state: String,
     pub active_profile_id: Option<i64>,
     pub active_route_profile_id: Option<i64>,
     pub core_version: String,
-    pub modes: ThroneModesDto,
+    pub modes: CoreModesDto,
     pub live_stats: LiveStatsDto,
 }
 
@@ -481,7 +481,7 @@ fn parse_host_port(addr: &str) -> (String, u16) {
     (trimmed.to_string(), 0)
 }
 
-fn map_profile(p: &ThroneProfile) -> ProfileDto {
+fn map_profile(p: &CoreProfile) -> ProfileDto {
     let (country_code, city) = parse_country_and_city(&p.name, &p.country);
     let display_name = if !country_code.is_empty() && city != p.name {
         format!("{country_code} · {city}")
@@ -600,7 +600,7 @@ fn join_attr_list(attrs: &Map<String, Value>, key: &str) -> Option<String> {
     }
 }
 
-fn map_route_rule(idx: usize, rule: &ThroneRouteRule) -> RouteRuleDto {
+fn map_route_rule(idx: usize, rule: &CoreRouteRule) -> RouteRuleDto {
     let attrs = &rule.attributes;
     let (match_type, pattern) = if let Some(v) = join_attr_list(attrs, "domain_suffix") {
         ("domain", v)
@@ -688,7 +688,7 @@ fn map_route_detail(detail: &RouteDetail) -> RouteProfileDto {
     }
 }
 
-fn build_throne_rule_from_dto(dto: &RouteRuleDto) -> ThroneRouteRule {
+fn build_core_rule_from_dto(dto: &RouteRuleDto) -> CoreRouteRule {
     let mut attrs = Map::new();
     let patterns: Vec<Value> = dto
         .pattern
@@ -725,7 +725,7 @@ fn build_throne_rule_from_dto(dto: &RouteRuleDto) -> ThroneRouteRule {
         );
     }
 
-    ThroneRouteRule {
+    CoreRouteRule {
         rule_type: "custom".to_string(),
         name: dto.name.clone(),
         disabled: !dto.enabled,
@@ -734,11 +734,11 @@ fn build_throne_rule_from_dto(dto: &RouteRuleDto) -> ThroneRouteRule {
 }
 
 fn map_status(
-    core: &ThroneCoreStatus,
+    core: &CoreCoreStatus,
     tracker: &RuntimeTracker,
     sysproxy: &SysProxyManager,
-    live: Option<&throne_client::LiveStats>,
-) -> ThroneStatusDto {
+    live: Option<&core_client::LiveStats>,
+) -> CoreStatusDto {
     let connection_state = map_connection_state(&core.state);
     let is_connected = connection_state == "connected";
     tracker.set_connected(is_connected);
@@ -767,7 +767,7 @@ fn map_status(
         tracker.set_auto_sysproxy_on_connect(false);
     }
 
-    ThroneStatusDto {
+    CoreStatusDto {
         connection_state: connection_state.to_string(),
         active_profile_id: core
             .profile
@@ -780,7 +780,7 @@ fn map_status(
         } else {
             format!("Aether Core {}", core.version)
         },
-        modes: ThroneModesDto {
+        modes: CoreModesDto {
             tun_enabled: core.tun,
             system_proxy_enabled: sysproxy.is_enabled(),
             allow_lan: tracker.allow_lan(),
@@ -805,7 +805,7 @@ fn map_status(
 
 fn map_settings(
     map: &Map<String, Value>,
-    warp: Option<&throne_client::WarpStatus>,
+    warp: Option<&core_client::WarpStatus>,
 ) -> AppSettingsDto {
     let get_str = |k: &str, def: &str| {
         map.get(k)
@@ -842,7 +842,7 @@ fn map_settings(
     }
 }
 
-fn map_url_test_job(job: &throne_client::TestJob) -> UrlTestJobDto {
+fn map_url_test_job(job: &core_client::TestJob) -> UrlTestJobDto {
     let status = match job.state.as_str() {
         "done" => "completed",
         "cancelled" => "cancelled",
@@ -889,7 +889,7 @@ fn map_url_test_job(job: &throne_client::TestJob) -> UrlTestJobDto {
     }
 }
 
-fn require_client(sidecar: &SidecarManager) -> Result<ThroneClient, String> {
+fn require_client(sidecar: &SidecarManager) -> Result<CoreClient, String> {
     sidecar.client()
 }
 
@@ -1117,11 +1117,11 @@ pub async fn relaunch_as_admin(
 // ============================================================================
 
 #[tauri::command]
-pub async fn throne_get_status(
+pub async fn core_get_status(
     sidecar: State<'_, SidecarManager>,
     sysproxy: State<'_, SysProxyManager>,
     tracker: State<'_, RuntimeTracker>,
-) -> Result<ThroneStatusDto, String> {
+) -> Result<CoreStatusDto, String> {
     let client = require_client(&sidecar)?;
     let status = client.get_status().await.map_err(|e| e.to_string())?;
     let live = client.get_live_stats().await.ok();
@@ -1129,19 +1129,19 @@ pub async fn throne_get_status(
 }
 
 #[tauri::command]
-pub async fn throne_connect(
+pub async fn core_connect(
     profile_id: i64,
     sidecar: State<'_, SidecarManager>,
     sysproxy: State<'_, SysProxyManager>,
     tracker: State<'_, RuntimeTracker>,
-) -> Result<ThroneStatusDto, String> {
+) -> Result<CoreStatusDto, String> {
     let client = require_client(&sidecar)?;
     let status = client
         .connect_profile(profile_id, true, 30)
         .await
         .map_err(|e| e.to_string())?;
 
-    // Track Throne's actual mixed inbound port.
+    // Track Core's actual mixed inbound port.
     let inbound_port = status
         .inbound
         .as_ref()
@@ -1175,11 +1175,11 @@ pub async fn throne_connect(
 }
 
 #[tauri::command]
-pub async fn throne_disconnect(
+pub async fn core_disconnect(
     sidecar: State<'_, SidecarManager>,
     sysproxy: State<'_, SysProxyManager>,
     tracker: State<'_, RuntimeTracker>,
-) -> Result<ThroneStatusDto, String> {
+) -> Result<CoreStatusDto, String> {
     // Always clean up Windows system proxy on disconnect so browsing never breaks,
     // while keeping `auto_sysproxy_on_connect` intact for the next reconnect.
     let _ = sysproxy.disable();
@@ -1195,17 +1195,17 @@ pub async fn throne_disconnect(
 }
 
 #[tauri::command]
-pub async fn throne_set_modes(
-    modes: ThroneModesPatch,
+pub async fn core_set_modes(
+    modes: CoreModesPatch,
     sidecar: State<'_, SidecarManager>,
     sysproxy: State<'_, SysProxyManager>,
     tracker: State<'_, RuntimeTracker>,
-) -> Result<ThroneModesDto, String> {
+) -> Result<CoreModesDto, String> {
     let client = require_client(&sidecar)?;
 
     let mut tun_override: Option<bool> = None;
 
-    // Intercept systemProxyEnabled locally — NEVER send system_proxy: true to headless Throne!
+    // Intercept systemProxyEnabled locally — NEVER send system_proxy: true to headless Core!
     if let Some(enable_proxy) = modes.system_proxy_enabled {
         tracker.set_auto_sysproxy_on_connect(enable_proxy);
         if enable_proxy {
@@ -1279,7 +1279,7 @@ pub async fn throne_set_modes(
             .unwrap_or(false)
     };
 
-    Ok(ThroneModesDto {
+    Ok(CoreModesDto {
         tun_enabled,
         system_proxy_enabled: sysproxy.is_enabled(),
         allow_lan: tracker.allow_lan(),
@@ -1291,7 +1291,7 @@ pub async fn throne_set_modes(
 // ============================================================================
 
 #[tauri::command]
-pub async fn throne_list_groups(
+pub async fn core_list_groups(
     sidecar: State<'_, SidecarManager>,
 ) -> Result<Vec<ProfileGroupDto>, String> {
     let client = require_client(&sidecar)?;
@@ -1310,7 +1310,7 @@ pub async fn throne_list_groups(
 }
 
 #[tauri::command]
-pub async fn throne_list_profiles(
+pub async fn core_list_profiles(
     group_id: Option<i64>,
     sidecar: State<'_, SidecarManager>,
 ) -> Result<Vec<ProfileDto>, String> {
@@ -1323,7 +1323,7 @@ pub async fn throne_list_profiles(
 }
 
 #[tauri::command]
-pub async fn throne_import_profile(
+pub async fn core_import_profile(
     uri: String,
     group_id: Option<i64>,
     sidecar: State<'_, SidecarManager>,
@@ -1353,7 +1353,7 @@ pub async fn throne_import_profile(
 }
 
 #[tauri::command]
-pub async fn throne_delete_profile(
+pub async fn core_delete_profile(
     profile_id: i64,
     sidecar: State<'_, SidecarManager>,
 ) -> Result<(), String> {
@@ -1366,7 +1366,7 @@ pub async fn throne_delete_profile(
 }
 
 #[tauri::command]
-pub async fn throne_update_subscription(
+pub async fn core_update_subscription(
     group_id: i64,
     sidecar: State<'_, SidecarManager>,
 ) -> Result<ProfileGroupDto, String> {
@@ -1376,7 +1376,7 @@ pub async fn throne_update_subscription(
         .await
         .map_err(|e| e.to_string())?;
 
-    let resp: throne_client::GroupUpdateResponse =
+    let resp: core_client::GroupUpdateResponse =
         serde_json::from_value(val).map_err(|e| e.to_string())?;
     if let Some(g) = resp.group {
         return Ok(ProfileGroupDto {
@@ -1405,7 +1405,7 @@ pub async fn throne_update_subscription(
 }
 
 #[tauri::command]
-pub async fn throne_add_group(
+pub async fn core_add_group(
     name: String,
     url: Option<String>,
     sidecar: State<'_, SidecarManager>,
@@ -1425,7 +1425,7 @@ pub async fn throne_add_group(
         .create_group(Value::Object(body))
         .await
         .map_err(|e| e.to_string())?;
-    let resp: throne_client::GroupUpdateResponse =
+    let resp: core_client::GroupUpdateResponse =
         serde_json::from_value(val).map_err(|e| e.to_string())?;
     let g = resp
         .group
@@ -1442,7 +1442,7 @@ pub async fn throne_add_group(
 }
 
 #[tauri::command]
-pub async fn throne_delete_group(
+pub async fn core_delete_group(
     group_id: i64,
     sidecar: State<'_, SidecarManager>,
 ) -> Result<(), String> {
@@ -1459,7 +1459,7 @@ pub async fn throne_delete_group(
 // ============================================================================
 
 #[tauri::command]
-pub async fn throne_list_route_profiles(
+pub async fn core_list_route_profiles(
     sidecar: State<'_, SidecarManager>,
 ) -> Result<Vec<RouteProfileDto>, String> {
     let client = require_client(&sidecar)?;
@@ -1484,7 +1484,7 @@ pub async fn throne_list_route_profiles(
 }
 
 #[tauri::command]
-pub async fn throne_set_active_route_profile(
+pub async fn core_set_active_route_profile(
     route_profile_id: i64,
     sidecar: State<'_, SidecarManager>,
 ) -> Result<RouteProfileDto, String> {
@@ -1501,7 +1501,7 @@ pub async fn throne_set_active_route_profile(
 }
 
 #[tauri::command]
-pub async fn throne_create_route_profile(
+pub async fn core_create_route_profile(
     name: String,
     default_outbound: Option<i64>,
     sidecar: State<'_, SidecarManager>,
@@ -1526,7 +1526,7 @@ pub async fn throne_create_route_profile(
 }
 
 #[tauri::command]
-pub async fn throne_update_route_simple(
+pub async fn core_update_route_simple(
     route_profile_id: i64,
     simple: RouteSimplePatch,
     default_outbound: Option<i64>,
@@ -1585,7 +1585,7 @@ pub async fn throne_update_route_simple(
 }
 
 #[tauri::command]
-pub async fn throne_delete_route_profile(
+pub async fn core_delete_route_profile(
     route_profile_id: i64,
     sidecar: State<'_, SidecarManager>,
 ) -> Result<(), String> {
@@ -1598,7 +1598,7 @@ pub async fn throne_delete_route_profile(
 }
 
 #[tauri::command]
-pub async fn throne_save_route_rule(
+pub async fn core_save_route_rule(
     route_profile_id: i64,
     rule: RouteRuleDto,
     sidecar: State<'_, SidecarManager>,
@@ -1619,7 +1619,7 @@ pub async fn throne_save_route_rule(
         if existing_id == rule.id || existing.name == rule.name {
             existing.disabled = !rule.enabled;
             if existing.rule_type == "custom" {
-                let updated = build_throne_rule_from_dto(&rule);
+                let updated = build_core_rule_from_dto(&rule);
                 existing.name = updated.name;
                 existing.attributes = updated.attributes;
             }
@@ -1629,7 +1629,7 @@ pub async fn throne_save_route_rule(
     }
 
     if !replaced {
-        detail.rules.push(build_throne_rule_from_dto(&rule));
+        detail.rules.push(build_core_rule_from_dto(&rule));
     }
 
     let body = json!({
@@ -1648,25 +1648,25 @@ pub async fn throne_save_route_rule(
 }
 
 #[tauri::command]
-pub async fn throne_update_rule_sets(sidecar: State<'_, SidecarManager>) -> Result<String, String> {
+pub async fn core_update_rule_sets(sidecar: State<'_, SidecarManager>) -> Result<String, String> {
     let client = require_client(&sidecar)?;
     let val = client
         .update_rule_sets(true, 90)
         .await
         .map_err(|e| e.to_string())?;
-    let resp: throne_client::RuleSetsUpdateResponse =
+    let resp: core_client::RuleSetsUpdateResponse =
         serde_json::from_value(val).map_err(|e| e.to_string())?;
     Ok(format!("Updated {} rule-set(s)", resp.updated))
 }
 
 #[tauri::command]
-pub async fn throne_update_geo_assets(sidecar: State<'_, SidecarManager>) -> Result<String, String> {
+pub async fn core_update_geo_assets(sidecar: State<'_, SidecarManager>) -> Result<String, String> {
     let client = require_client(&sidecar)?;
     let val = client
         .update_geo_assets(None, false, true, 300)
         .await
         .map_err(|e| e.to_string())?;
-    let resp: throne_client::GeoAssetsUpdateResponse =
+    let resp: core_client::GeoAssetsUpdateResponse =
         serde_json::from_value(val).map_err(|e| e.to_string())?;
     let ok_count = resp.files.iter().filter(|f| f.ok).count();
     Ok(format!("Updated {ok_count}/{} geo asset(s)", resp.files.len()))
@@ -1677,7 +1677,7 @@ pub async fn throne_update_geo_assets(sidecar: State<'_, SidecarManager>) -> Res
 // ============================================================================
 
 #[tauri::command]
-pub async fn throne_start_url_test(
+pub async fn core_start_url_test(
     profile_ids: Option<Vec<i64>>,
     app: AppHandle,
     sidecar: State<'_, SidecarManager>,
@@ -1752,7 +1752,7 @@ pub async fn throne_start_url_test(
 }
 
 #[tauri::command]
-pub async fn throne_cancel_url_test(
+pub async fn core_cancel_url_test(
     job_id: String,
     sidecar: State<'_, SidecarManager>,
     tracker: State<'_, RuntimeTracker>,
@@ -1787,7 +1787,7 @@ pub async fn throne_cancel_url_test(
 // ============================================================================
 
 #[tauri::command]
-pub async fn throne_get_live_stats(
+pub async fn core_get_live_stats(
     sidecar: State<'_, SidecarManager>,
     tracker: State<'_, RuntimeTracker>,
 ) -> Result<LiveStatsDto, String> {
@@ -1807,7 +1807,7 @@ pub async fn throne_get_live_stats(
 }
 
 #[tauri::command]
-pub async fn throne_list_connections(
+pub async fn core_list_connections(
     sidecar: State<'_, SidecarManager>,
 ) -> Result<Vec<ActiveConnectionDto>, String> {
     let client = require_client(&sidecar)?;
@@ -1842,7 +1842,7 @@ pub async fn throne_list_connections(
 }
 
 #[tauri::command]
-pub async fn throne_close_connection(
+pub async fn core_close_connection(
     connection_id: String,
     sidecar: State<'_, SidecarManager>,
 ) -> Result<(), String> {
@@ -1855,7 +1855,7 @@ pub async fn throne_close_connection(
 }
 
 #[tauri::command]
-pub async fn throne_get_logs(
+pub async fn core_get_logs(
     limit: Option<u32>,
     sidecar: State<'_, SidecarManager>,
 ) -> Result<Vec<LogEntryDto>, String> {
@@ -1874,8 +1874,8 @@ pub async fn throne_get_logs(
 }
 
 #[tauri::command]
-pub async fn throne_clear_logs() -> Result<(), String> {
-    // Headless Throne retains logs internally without a DELETE endpoint;
+pub async fn core_clear_logs() -> Result<(), String> {
+    // Aether Core retains logs internally without a DELETE endpoint;
     // clearing is handled in the frontend view buffer.
     Ok(())
 }
@@ -1885,7 +1885,7 @@ pub async fn throne_clear_logs() -> Result<(), String> {
 // ============================================================================
 
 #[tauri::command]
-pub async fn throne_get_settings(
+pub async fn core_get_settings(
     sidecar: State<'_, SidecarManager>,
 ) -> Result<AppSettingsDto, String> {
     let client = require_client(&sidecar)?;
@@ -1895,7 +1895,7 @@ pub async fn throne_get_settings(
 }
 
 #[tauri::command]
-pub async fn throne_update_settings(
+pub async fn core_update_settings(
     patch: AppSettingsPatch,
     sidecar: State<'_, SidecarManager>,
     tracker: State<'_, RuntimeTracker>,
@@ -1954,7 +1954,7 @@ pub async fn throne_update_settings(
 }
 
 #[tauri::command]
-pub async fn throne_register_warp(
+pub async fn core_register_warp(
     sidecar: State<'_, SidecarManager>,
 ) -> Result<WarpRegisterResultDto, String> {
     let client = require_client(&sidecar)?;
@@ -1962,7 +1962,7 @@ pub async fn throne_register_warp(
         .register_warp(None, true)
         .await
         .map_err(|e| e.to_string())?;
-    let warp: throne_client::WarpStatus =
+    let warp: core_client::WarpStatus =
         serde_json::from_value(val).map_err(|e| e.to_string())?;
     Ok(WarpRegisterResultDto {
         registered: warp.configured,
@@ -1971,7 +1971,7 @@ pub async fn throne_register_warp(
 }
 
 #[tauri::command]
-pub async fn throne_restart_core(
+pub async fn core_restart_core(
     app: AppHandle,
     sidecar: State<'_, SidecarManager>,
     tracker: State<'_, RuntimeTracker>,
@@ -1986,7 +1986,7 @@ pub async fn throne_restart_core(
 }
 
 #[tauri::command]
-pub async fn throne_export_backup(sidecar: State<'_, SidecarManager>) -> Result<String, String> {
+pub async fn core_export_backup(sidecar: State<'_, SidecarManager>) -> Result<String, String> {
     let client = require_client(&sidecar)?;
     let settings = client.get_settings().await.unwrap_or_default();
     let groups = client.list_groups().await.unwrap_or_default();
@@ -2005,7 +2005,7 @@ pub async fn throne_export_backup(sidecar: State<'_, SidecarManager>) -> Result<
 }
 
 #[tauri::command]
-pub async fn throne_restore_backup(
+pub async fn core_restore_backup(
     json: String,
     sidecar: State<'_, SidecarManager>,
 ) -> Result<(), String> {

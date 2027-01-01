@@ -43,7 +43,7 @@ pub fn run() {
     let is_elevated_relaunch = std::env::args().any(|a| a == "--elevated-relaunch");
     if is_elevated_relaunch {
         // Wait briefly for the previous non-elevated instance to release the single-instance
-        // lock and shut down the Headless Throne sidecar cleanly.
+        // lock and shut down the Aether Core sidecar cleanly.
         std::thread::sleep(std::time::Duration::from_millis(1200));
     }
 
@@ -102,7 +102,7 @@ pub fn run() {
             system_features::spawn_sleep_resume_detector(app.handle().clone());
             system_features::spawn_global_hotkeys(app.handle().clone());
 
-            // Start Headless Throne sidecar and streaming tasks off the main thread.
+            // Start Aether Core sidecar and streaming tasks off the main thread.
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let sidecar = app_handle.state::<SidecarManager>().inner().clone();
@@ -140,38 +140,38 @@ pub fn run() {
             system_features::fetch_subscription_info,
             system_features::set_window_backdrop,
             tray::update_tray_state,
-            commands::throne_get_status,
-            commands::throne_connect,
-            commands::throne_disconnect,
-            commands::throne_set_modes,
-            commands::throne_list_groups,
-            commands::throne_list_profiles,
-            commands::throne_import_profile,
-            commands::throne_delete_profile,
-            commands::throne_update_subscription,
-            commands::throne_add_group,
-            commands::throne_delete_group,
-            commands::throne_list_route_profiles,
-            commands::throne_set_active_route_profile,
-            commands::throne_create_route_profile,
-            commands::throne_update_route_simple,
-            commands::throne_delete_route_profile,
-            commands::throne_save_route_rule,
-            commands::throne_update_rule_sets,
-            commands::throne_update_geo_assets,
-            commands::throne_start_url_test,
-            commands::throne_cancel_url_test,
-            commands::throne_get_live_stats,
-            commands::throne_list_connections,
-            commands::throne_close_connection,
-            commands::throne_get_logs,
-            commands::throne_clear_logs,
-            commands::throne_get_settings,
-            commands::throne_update_settings,
-            commands::throne_register_warp,
-            commands::throne_restart_core,
-            commands::throne_export_backup,
-            commands::throne_restore_backup,
+            commands::core_get_status,
+            commands::core_connect,
+            commands::core_disconnect,
+            commands::core_set_modes,
+            commands::core_list_groups,
+            commands::core_list_profiles,
+            commands::core_import_profile,
+            commands::core_delete_profile,
+            commands::core_update_subscription,
+            commands::core_add_group,
+            commands::core_delete_group,
+            commands::core_list_route_profiles,
+            commands::core_set_active_route_profile,
+            commands::core_create_route_profile,
+            commands::core_update_route_simple,
+            commands::core_delete_route_profile,
+            commands::core_save_route_rule,
+            commands::core_update_rule_sets,
+            commands::core_update_geo_assets,
+            commands::core_start_url_test,
+            commands::core_cancel_url_test,
+            commands::core_get_live_stats,
+            commands::core_list_connections,
+            commands::core_close_connection,
+            commands::core_get_logs,
+            commands::core_clear_logs,
+            commands::core_get_settings,
+            commands::core_update_settings,
+            commands::core_register_warp,
+            commands::core_restart_core,
+            commands::core_export_backup,
+            commands::core_restore_backup,
             updater::check_for_updates,
             updater::download_and_install_update,
         ])

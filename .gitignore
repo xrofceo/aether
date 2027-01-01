@@ -13,7 +13,7 @@ src-tauri/target/
 src-tauri/gen/
 native/target/
 
-# Headless Throne sidecar binaries (downloaded/bundled separately)
+# Sidecar runtime binaries (downloaded/bundled separately)
 src-tauri/binaries/*.exe
 src-tauri/binaries/*.dll
 src-tauri/binaries/rule-sets/
@@ -26,7 +26,7 @@ pnpm-debug.log*
 
 # Editor / OS / Local rules
 .agent/
-docs/THRONE_RECON.md
+docs/
 .vscode/*
 !.vscode/extensions.json
 .idea/

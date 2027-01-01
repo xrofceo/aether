@@ -13,7 +13,7 @@ use crate::crypto::{
     derive_session_keys, open_frame_parts, seal_frame, HELLO_NONCE_LEN, KEY_LEN,
     MAX_C2S_FRAME_LEN, MAX_S2C_FRAME_LEN, MIN_FRAME_LEN, PROTOCOL_VERSION,
 };
-use crate::error::ThroneError;
+use crate::error::CoreError;
 
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const IDLE_STALE_AFTER: Duration = Duration::from_secs(55);
@@ -59,8 +59,8 @@ pub struct RpcResponse {
     pub error: Option<RpcErrorBody>,
 }
 
-/// Authenticated ChaCha20-Poly1305 Throne API v1 TCP session.
-pub struct ThroneConnection {
+/// Authenticated ChaCha20-Poly1305 Core API v1 TCP session.
+pub struct CoreConnection {
     reader: OwnedReadHalf,
     writer: OwnedWriteHalf,
     k_c2s: [u8; KEY_LEN],
@@ -70,16 +70,16 @@ pub struct ThroneConnection {
     last_activity: Instant,
 }
 
-impl ThroneConnection {
+impl CoreConnection {
     /// Opens a TCP connection and exchanges ClientHello/ServerHello simultaneously under a 10s timeout.
-    pub async fn connect(addr: &str, key: [u8; KEY_LEN]) -> Result<Self, ThroneError> {
+    pub async fn connect(addr: &str, key: [u8; KEY_LEN]) -> Result<Self, CoreError> {
         let stream = tokio::time::timeout(HANDSHAKE_TIMEOUT, TcpStream::connect(addr))
             .await
-            .map_err(|_| ThroneError::HandshakeTimeout)?
-            .map_err(|e| ThroneError::Transport(format!("connect {addr}: {e}")))?;
+            .map_err(|_| CoreError::HandshakeTimeout)?
+            .map_err(|e| CoreError::Transport(format!("connect {addr}: {e}")))?;
         stream
             .set_nodelay(true)
-            .map_err(|e| ThroneError::Transport(format!("set_nodelay: {e}")))?;
+            .map_err(|e| CoreError::Transport(format!("set_nodelay: {e}")))?;
 
         let (mut reader, mut writer) = stream.into_split();
 
@@ -93,12 +93,12 @@ impl ThroneConnection {
             writer
                 .write_all(&client_hello)
                 .await
-                .map_err(|e| ThroneError::Transport(format!("write ClientHello: {e}")))?;
+                .map_err(|e| CoreError::Transport(format!("write ClientHello: {e}")))?;
             writer
                 .flush()
                 .await
-                .map_err(|e| ThroneError::Transport(format!("flush ClientHello: {e}")))?;
-            Ok::<(), ThroneError>(())
+                .map_err(|e| CoreError::Transport(format!("flush ClientHello: {e}")))?;
+            Ok::<(), CoreError>(())
         };
 
         let recv_hello = async {
@@ -106,14 +106,14 @@ impl ThroneConnection {
             reader
                 .read_exact(&mut server_hello)
                 .await
-                .map_err(|e| ThroneError::Transport(format!("read ServerHello: {e}")))?;
-            Ok::<[u8; HELLO_NONCE_LEN], ThroneError>(server_hello)
+                .map_err(|e| CoreError::Transport(format!("read ServerHello: {e}")))?;
+            Ok::<[u8; HELLO_NONCE_LEN], CoreError>(server_hello)
         };
 
         let ((), server_hello) =
             tokio::time::timeout(HANDSHAKE_TIMEOUT, async { tokio::try_join!(send_hello, recv_hello) })
                 .await
-                .map_err(|_| ThroneError::HandshakeTimeout)??;
+                .map_err(|_| CoreError::HandshakeTimeout)??;
 
         let (k_c2s, k_s2c) = derive_session_keys(&key, &server_hello, &client_nonce);
 
@@ -138,22 +138,22 @@ impl ThroneConnection {
         &mut self,
         req: &RpcRequest,
         read_timeout: Duration,
-    ) -> Result<RpcResponse, ThroneError> {
+    ) -> Result<RpcResponse, CoreError> {
         if self.c2s_counter == u64::MAX || self.s2c_counter == u64::MAX {
-            return Err(ThroneError::CounterOverflow);
+            return Err(CoreError::CounterOverflow);
         }
 
-        let plaintext = serde_json::to_vec(req).map_err(|e| ThroneError::Json(e.to_string()))?;
+        let plaintext = serde_json::to_vec(req).map_err(|e| CoreError::Json(e.to_string()))?;
         let wire = seal_frame(&self.k_c2s, self.c2s_counter, &plaintext, MAX_C2S_FRAME_LEN)?;
 
         self.writer
             .write_all(&wire)
             .await
-            .map_err(|e| ThroneError::Transport(format!("write request frame: {e}")))?;
+            .map_err(|e| CoreError::Transport(format!("write request frame: {e}")))?;
         self.writer
             .flush()
             .await
-            .map_err(|e| ThroneError::Transport(format!("flush request frame: {e}")))?;
+            .map_err(|e| CoreError::Transport(format!("flush request frame: {e}")))?;
         self.c2s_counter += 1;
 
         let deadline = tokio::time::Instant::now() + read_timeout;
@@ -161,15 +161,15 @@ impl ThroneConnection {
         let mut len_bytes = [0u8; 4];
         tokio::time::timeout_at(deadline, self.reader.read_exact(&mut len_bytes))
             .await
-            .map_err(|_| ThroneError::Timeout)?
-            .map_err(|e| ThroneError::Transport(format!("read response length: {e}")))?;
+            .map_err(|_| CoreError::Timeout)?
+            .map_err(|e| CoreError::Transport(format!("read response length: {e}")))?;
 
         let len = u32::from_be_bytes(len_bytes);
         if (len as usize) < MIN_FRAME_LEN {
-            return Err(ThroneError::FrameTooShort(len));
+            return Err(CoreError::FrameTooShort(len));
         }
         if (len as usize) > MAX_S2C_FRAME_LEN {
-            return Err(ThroneError::FrameTooLarge {
+            return Err(CoreError::FrameTooLarge {
                 len,
                 max: MAX_S2C_FRAME_LEN,
             });
@@ -178,8 +178,8 @@ impl ThroneConnection {
         let mut sealed = vec![0u8; len as usize];
         tokio::time::timeout_at(deadline, self.reader.read_exact(&mut sealed))
             .await
-            .map_err(|_| ThroneError::Timeout)?
-            .map_err(|e| ThroneError::Transport(format!("read response body: {e}")))?;
+            .map_err(|_| CoreError::Timeout)?
+            .map_err(|e| CoreError::Transport(format!("read response body: {e}")))?;
 
         let resp_bytes = open_frame_parts(
             &self.k_s2c,
@@ -192,7 +192,7 @@ impl ThroneConnection {
         self.last_activity = Instant::now();
 
         serde_json::from_slice::<RpcResponse>(&resp_bytes)
-            .map_err(|e| ThroneError::Json(format!("invalid response JSON: {e}")))
+            .map_err(|e| CoreError::Json(format!("invalid response JSON: {e}")))
     }
 
     #[cfg(test)]
@@ -222,7 +222,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         });
 
-        let mut conn = ThroneConnection::connect(&addr.to_string(), key)
+        let mut conn = CoreConnection::connect(&addr.to_string(), key)
             .await
             .unwrap();
         let req = RpcRequest::new("GET", "/v1/status", None, None);
@@ -230,13 +230,13 @@ mod tests {
         conn.set_counters_for_test(u64::MAX, 0);
         assert_eq!(
             conn.request(&req, Duration::from_secs(2)).await.unwrap_err(),
-            ThroneError::CounterOverflow
+            CoreError::CounterOverflow
         );
 
         conn.set_counters_for_test(0, u64::MAX);
         assert_eq!(
             conn.request(&req, Duration::from_secs(2)).await.unwrap_err(),
-            ThroneError::CounterOverflow
+            CoreError::CounterOverflow
         );
 
         server.await.unwrap();
