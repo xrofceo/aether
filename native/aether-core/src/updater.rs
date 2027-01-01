@@ -84,11 +84,13 @@ pub fn is_newer_version(current: &str, candidate: &str) -> bool {
 
 fn asset_matches_edition(name_lower: &str, edition: &str) -> bool {
     match edition {
-        "native" => name_lower.contains("native"),
+        "native" | "rust" => name_lower.contains("rust") || name_lower.contains("native"),
         "lite" => name_lower.contains("lite"),
         "web" => {
             name_lower.contains("web")
-                || (!name_lower.contains("native") && !name_lower.contains("lite"))
+                || (!name_lower.contains("rust")
+                    && !name_lower.contains("native")
+                    && !name_lower.contains("lite"))
         }
         _ => true,
     }
@@ -99,6 +101,15 @@ fn select_installer_asset_for_edition<'a>(
     edition: &str,
 ) -> Option<&'a GithubAsset> {
     let ed = edition.trim().to_ascii_lowercase();
+    if ed == "native" || ed == "rust" || ed == "lite" {
+        if let Some(portable) = assets.iter().find(|a| {
+            let n = a.name.to_ascii_lowercase();
+            n.ends_with(".exe") && !n.contains("setup") && asset_matches_edition(&n, &ed)
+        }) {
+            return Some(portable);
+        }
+    }
+
     let pick = |filter_edition: bool| {
         assets
             .iter()
@@ -398,29 +409,43 @@ where
 
     #[cfg(windows)]
     {
+        let strip_verbatim = |p: &Path| -> String {
+            let s = p.to_string_lossy().replace('/', "\\");
+            s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+        };
+        let is_portable = !safe_name.to_ascii_lowercase().contains("setup");
         let current_exe = std::env::current_exe().ok();
         let script_path = updates_dir.join("apply-update.cmd");
-        let installer_str = installer_path.to_string_lossy().replace('/', "\\");
-        let relaunch_line = current_exe
-            .map(|p| {
-                format!(
-                    "start \"\" \"{}\"\r\n",
-                    p.to_string_lossy().replace('/', "\\")
-                )
-            })
-            .unwrap_or_default();
+        let downloaded_str = strip_verbatim(&installer_path);
 
-        let script_body = format!(
-            "@echo off\r\ntimeout /t 1 /nobreak >nul\r\nstart /wait \"\" \"{installer_str}\" /S\r\ntimeout /t 1 /nobreak >nul\r\n{relaunch_line}del \"%~f0\" >nul 2>&1\r\n"
-        );
+        let script_body = if is_portable {
+            if let Some(exe_path) = current_exe {
+                let exe_str = strip_verbatim(&exe_path);
+                let bak_str = format!("{exe_str}.old");
+                format!(
+                    "@echo off\r\nsetlocal\r\nset /a tries=0\r\n:wait\r\nset /a tries+=1\r\nif %tries% gtr 25 goto fail\r\ntimeout /t 1 /nobreak >nul\r\nmove /Y \"{exe_str}\" \"{bak_str}\" >nul 2>&1\r\nif errorlevel 1 goto wait\r\nmove /Y \"{downloaded_str}\" \"{exe_str}\" >nul 2>&1\r\nif errorlevel 1 (\r\n  move /Y \"{bak_str}\" \"{exe_str}\" >nul 2>&1\r\n  goto fail\r\n)\r\ndel /F /Q \"{bak_str}\" >nul 2>&1\r\nstart \"\" \"{exe_str}\"\r\ndel \"%~f0\" >nul 2>&1\r\nexit /b 0\r\n:fail\r\nstart \"\" \"{exe_str}\"\r\ndel \"%~f0\" >nul 2>&1\r\nexit /b 1\r\n"
+                )
+            } else {
+                format!(
+                    "@echo off\r\ntimeout /t 1 /nobreak >nul\r\nstart \"\" \"{downloaded_str}\"\r\ndel \"%~f0\" >nul 2>&1\r\n"
+                )
+            }
+        } else {
+            let relaunch_line = current_exe
+                .map(|p| format!("start \"\" \"{}\"\r\n", strip_verbatim(&p)))
+                .unwrap_or_default();
+            format!(
+                "@echo off\r\ntimeout /t 1 /nobreak >nul\r\nstart /wait \"\" \"{downloaded_str}\" /S\r\ntimeout /t 1 /nobreak >nul\r\n{relaunch_line}del \"%~f0\" >nul 2>&1\r\n"
+            )
+        };
         let _ = tokio::fs::write(&script_path, script_body).await;
 
         use std::os::windows::process::CommandExt;
         std::process::Command::new("cmd.exe")
-            .args(["/C", &script_path.to_string_lossy()])
+            .args(["/C", &strip_verbatim(&script_path)])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
-            .map_err(|e| format!("Failed to launch installer: {e}"))?;
+            .map_err(|e| format!("Failed to launch updater: {e}"))?;
     }
 
     #[cfg(not(windows))]
@@ -429,4 +454,45 @@ where
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk(name: &str) -> GithubAsset {
+        GithubAsset {
+            name: name.to_string(),
+            browser_download_url: format!("https://example.com/{name}"),
+            size: 100,
+            digest: None,
+        }
+    }
+
+    #[test]
+    fn selects_right_asset_for_each_edition() {
+        let assets = vec![
+            mk("Aether_0.4.4_x64-setup.exe"),
+            mk("aether-rust.exe"),
+            mk("aether-lite.exe"),
+            mk("AetherSetup.exe"),
+            mk("Aether-android.apk"),
+        ];
+        assert_eq!(
+            select_installer_asset_for_edition(&assets, "native").map(|a| a.name.as_str()),
+            Some("aether-rust.exe")
+        );
+        assert_eq!(
+            select_installer_asset_for_edition(&assets, "rust").map(|a| a.name.as_str()),
+            Some("aether-rust.exe")
+        );
+        assert_eq!(
+            select_installer_asset_for_edition(&assets, "lite").map(|a| a.name.as_str()),
+            Some("aether-lite.exe")
+        );
+        assert_eq!(
+            select_installer_asset_for_edition(&assets, "web").map(|a| a.name.as_str()),
+            Some("Aether_0.4.4_x64-setup.exe")
+        );
+    }
 }

@@ -93,6 +93,9 @@ pub struct EngineSnapshot {
     pub testing_latency: bool,
     pub latest_version: Option<String>,
     pub update_available: bool,
+    pub updating: bool,
+    pub update_percent: u8,
+    pub update_message: Option<String>,
     pub kill_switch: bool,
     pub auto_connect: bool,
     pub warp_registered: bool,
@@ -1055,6 +1058,14 @@ impl AetherEngine {
     }
 
     pub fn check_updates(&self) {
+        self.check_updates_inner(true);
+    }
+
+    pub fn check_updates_silent(&self) {
+        self.check_updates_inner(false);
+    }
+
+    fn check_updates_inner(&self, announce_up_to_date: bool) {
         let inner = Arc::clone(&self.inner);
         self.inner.runtime.spawn(async move {
             let edition = inner.edition.clone();
@@ -1063,13 +1074,68 @@ impl AetherEngine {
                     update_snapshot(&inner, |s| {
                         s.latest_version = info.latest_version.clone();
                         s.update_available = info.update_available;
-                        if info.update_available {
+                        if info.update_available || announce_up_to_date {
                             s.notice = info.status_message.clone();
                         }
                     });
                 }
                 Err(err) => {
-                    set_notice(&inner, format!("Update check failed: {err}"));
+                    if announce_up_to_date {
+                        set_notice(&inner, format!("Update check failed: {err}"));
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn install_update(&self) {
+        let already = self
+            .inner
+            .snapshot
+            .lock()
+            .map(|s| s.updating)
+            .unwrap_or(false);
+        if already {
+            return;
+        }
+        let inner = Arc::clone(&self.inner);
+        update_snapshot(&inner, |s| {
+            s.updating = true;
+            s.update_percent = 0;
+            s.update_message = Some("Preparing update...".to_string());
+        });
+        self.inner.runtime.spawn(async move {
+            let edition = inner.edition.clone();
+            let cb_inner = Arc::clone(&inner);
+            let res = updater::download_and_install_update(
+                &edition,
+                &inner.sidecar,
+                &inner.sysproxy,
+                move |p| {
+                    update_snapshot(&cb_inner, |s| {
+                        s.update_percent = p.percent;
+                        s.update_message = Some(p.message.clone());
+                    });
+                },
+            )
+            .await;
+
+            match res {
+                Ok(()) => {
+                    update_snapshot(&inner, |s| {
+                        s.update_percent = 100;
+                        s.update_message = Some("Restarting to apply update...".to_string());
+                    });
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    std::process::exit(0);
+                }
+                Err(err) => {
+                    update_snapshot(&inner, |s| {
+                        s.updating = false;
+                        s.update_percent = 0;
+                        s.update_message = None;
+                        s.notice = Some(format!("Update failed: {err}"));
+                    });
                 }
             }
         });

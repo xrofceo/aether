@@ -602,6 +602,9 @@ impl AetherApp {
             wake_ctx.request_repaint();
         }));
         engine.start_background();
+        if theme.auto_check_updates {
+            engine.check_updates_silent();
+        }
 
         let snap = engine.snapshot();
 
@@ -3835,23 +3838,48 @@ impl AetherApp {
                     },
                 );
 
-                // 13. Updates row (Install vX + Check + Auto-check toggle!)
-                let update_sub = match (&snap.latest_version, snap.update_available) {
-                    (Some(ver), true) => format!("github.com/xrofceo/aether · v{} · {ver} available", env!("CARGO_PKG_VERSION")),
-                    (Some(ver), false) => format!("github.com/xrofceo/aether · up to date · {ver}"),
-                    _ => format!("github.com/xrofceo/aether · v{}", env!("CARGO_PKG_VERSION")),
+                // 13. Updates row (Install vX + Progress + Check + Auto-check toggle!)
+                let update_sub = if snap.updating {
+                    snap.update_message
+                        .clone()
+                        .unwrap_or_else(|| format!("Downloading {}%...", snap.update_percent))
+                } else {
+                    match (&snap.latest_version, snap.update_available) {
+                        (Some(ver), true) => format!("github.com/xrofceo/aether · v{} · {ver} available", env!("CARGO_PKG_VERSION")),
+                        (Some(ver), false) => format!("github.com/xrofceo/aether · up to date · {ver}"),
+                        _ => format!("github.com/xrofceo/aether · v{}", env!("CARGO_PKG_VERSION")),
+                    }
                 };
                 let up_on = self.theme.auto_check_updates;
                 let up_pos = *self.toggle_anims.get("up").unwrap_or(&(if up_on { 1.0 } else { 0.0 }));
                 let mut next_up_pos = up_pos;
                 setting_row(ui, &pal, "Обновления", &update_sub, |ui| {
-                    if toggle_pill_anim(ui, &pal, accent, up_on, &mut next_up_pos, dt).clicked() {
-                        self.theme.auto_check_updates = !self.theme.auto_check_updates;
-                        save_cfg = true;
-                    }
-                    ui.add_space(10.0);
-                    if text_action(ui, &pal, "Check", true, false).clicked() {
-                        self.engine.check_updates();
+                    if snap.updating {
+                        ui.label(
+                            egui::RichText::new(format!("{}%", snap.update_percent))
+                                .size(11.0)
+                                .color(accent),
+                        );
+                    } else {
+                        if snap.update_available {
+                            let label = snap
+                                .latest_version
+                                .as_deref()
+                                .map(|v| format!("Update {v}"))
+                                .unwrap_or_else(|| "Install".to_string());
+                            if text_action(ui, &pal, &label, true, false).clicked() {
+                                self.engine.install_update();
+                            }
+                            ui.add_space(8.0);
+                        }
+                        if toggle_pill_anim(ui, &pal, accent, up_on, &mut next_up_pos, dt).clicked() {
+                            self.theme.auto_check_updates = !self.theme.auto_check_updates;
+                            save_cfg = true;
+                        }
+                        ui.add_space(10.0);
+                        if text_action(ui, &pal, "Check", true, false).clicked() {
+                            self.engine.check_updates();
+                        }
                     }
                 });
                 self.toggle_anims.insert("up", next_up_pos);
@@ -3907,7 +3935,13 @@ impl AetherApp {
         let painter = ui.painter();
         let accent = self.theme.accent_color(&pal);
 
-        let (left_text, left_col, is_update) = if let Some((msg, _)) = &self.local_notice {
+        let (left_text, left_col, is_update) = if snap.updating {
+            let msg = snap
+                .update_message
+                .clone()
+                .unwrap_or_else(|| format!("Updating {}%...", snap.update_percent));
+            (truncate_str(&msg, 64), accent, true)
+        } else if let Some((msg, _)) = &self.local_notice {
             (truncate_str(msg, 52), pal.text_muted, false)
         } else if let Some(notice) = &snap.notice {
             (truncate_str(notice, 84), pal.text_muted, false)
