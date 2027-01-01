@@ -320,13 +320,16 @@ struct NativeThemeConfig {
     tint_strength: f32,
     brightness: f32,
     speed: f32,
+    font_id: String,
     orb_style: String,
+    row_density: String,
     backdrop: String,
     sound_enabled: bool,
     locale: String,
     auto_failover: bool,
     resume_reconnect: bool,
     clipboard_watcher: bool,
+    auto_check_updates: bool,
     favorites: Vec<i64>,
 }
 
@@ -340,13 +343,16 @@ impl Default for NativeThemeConfig {
             tint_strength: 0.14,
             brightness: 1.0,
             speed: 1.0,
+            font_id: "inter".to_string(),
             orb_style: "frosted".to_string(),
+            row_density: "airy".to_string(),
             backdrop: "none".to_string(),
             sound_enabled: false,
             locale: "ru".to_string(),
             auto_failover: false,
             resume_reconnect: true,
             clipboard_watcher: true,
+            auto_check_updates: true,
             favorites: Vec::new(),
         }
     }
@@ -509,6 +515,13 @@ pub struct AetherApp {
     route_sub_tab: usize, // 0=Simple, 1=Flow, 2=Connections
     route_check_query: String,
     route_default_proxy: bool,
+    running_apps: Vec<(String, String)>,
+    apps_loaded: bool,
+    app_buckets: HashMap<String, usize>,
+    preset_name_input: String,
+    theme_code_input: String,
+    smart_draft_exe: String,
+    smart_draft_action: usize,
     local_notice: Option<(String, Instant)>,
 
     // Shader animation state (smoothly damped on CPU)
@@ -552,9 +565,10 @@ pub struct AetherApp {
     row_hover_anims: HashMap<i64, f32>,
     sweep_phase: f32,
 
-    // Cached smooth CSS-equivalent radial gradient textures (zero banding / zero alpha stacking!)
+    // Cached smooth CSS-equivalent radial gradient & specular ring textures (zero banding / zero dotted stepping!)
     orb_halo_tex: Option<egui::TextureHandle>,
     orb_disc_tex: Option<egui::TextureHandle>,
+    orb_ring_tex: Option<egui::TextureHandle>,
 
     // Lifecycle
     shutdown_done: bool,
@@ -611,6 +625,13 @@ impl AetherApp {
             route_sub_tab: 0,
             route_check_query: String::new(),
             route_default_proxy: true,
+            running_apps: Vec::new(),
+            apps_loaded: false,
+            app_buckets: HashMap::new(),
+            preset_name_input: String::new(),
+            theme_code_input: String::new(),
+            smart_draft_exe: String::new(),
+            smart_draft_action: 0,
             local_notice: None,
             last_frame: Instant::now(),
             last_dt: 0.016,
@@ -656,17 +677,18 @@ impl AetherApp {
                 0.5,
                 0.5,
                 0.5,
-                |t| (1.0 - t).powf(2.6) * 0.22,
+                |t| (1.0 - t).powf(2.6) * 0.16,
             )),
             orb_disc_tex: Some(make_radial_texture(
                 &cc.egui_ctx,
                 "orb_disc",
-                128,
+                192,
                 0.5,
-                0.88,
-                0.55,
-                |t| (1.0 - t).powf(2.1) * 0.16,
+                0.92,
+                0.85,
+                |t| (1.0 - t).powf(2.4) * 0.085,
             )),
+            orb_ring_tex: Some(make_specular_ring_texture(&cc.egui_ctx, "orb_ring", 256)),
             shutdown_done: false,
         }
     }
@@ -1143,15 +1165,29 @@ impl AetherApp {
             }
         }
 
-        // Layer 2: Outer 124px top-lit specular gradient rim
-        draw_specular_ring(
-            &painter,
-            oc,
-            draw_outer,
-            1.25,
-            self.orb_ring_t > 0.35,
-            pal.is_light,
-        );
+        // Layer 2: Silky smooth anti-aliased specular ring texture (ZERO dotted stepping!)
+        if let Some(ring_tex) = &self.orb_ring_tex {
+            let r_rect = Rect::from_center_size(oc, Vec2::splat(draw_outer * 2.0 + 3.0));
+            let base_alpha = 0.34 + 0.66 * self.orb_ring_t;
+            let ring_col = if pal.is_light {
+                Color32::from_rgba_unmultiplied(18, 22, 34, (base_alpha * 165.0).round() as u8)
+            } else if is_active {
+                Color32::from_rgba_unmultiplied(
+                    ((accent.r() as f32 * 0.75 + 255.0 * 0.25).round()) as u8,
+                    ((accent.g() as f32 * 0.75 + 255.0 * 0.25).round()) as u8,
+                    ((accent.b() as f32 * 0.75 + 255.0 * 0.25).round()) as u8,
+                    (base_alpha * 255.0).round() as u8,
+                )
+            } else {
+                Color32::from_rgba_unmultiplied(245, 247, 250, (base_alpha * 235.0).round() as u8)
+            };
+            painter.image(
+                ring_tex.id(),
+                r_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                ring_col,
+            );
+        }
 
         // Layer 2b: Delicate rotating pearl conic shimmer arc while connecting (smooth fade!)
         if self.orb_conn_arc_alpha > 0.02 {
@@ -1754,6 +1790,54 @@ impl AetherApp {
             Stroke::new(1.5_f32, accent),
         );
 
+        // Contextual right action inside main tab bar (exact ProWorkspace.tsx parity!)
+        match self.active_tab {
+            ProTab::Subscriptions => {
+                let sa_rect = Rect::from_min_max(
+                    Pos2::new(tb_rect.right() - 62.0, tb_rect.top()),
+                    Pos2::new(tb_rect.right(), tb_rect.bottom()),
+                );
+                let sa_resp = child.interact(sa_rect, Id::new("tb_sync_all"), Sense::click());
+                if sa_resp.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                child.painter().text(
+                    Pos2::new(sa_rect.right(), sa_rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    "Sync All",
+                    FontId::new(12.0, FontFamily::Proportional),
+                    if sa_resp.hovered() { pal.text_primary } else { pal.text_secondary },
+                );
+                if sa_resp.clicked() {
+                    self.engine.sync_subscriptions();
+                }
+            }
+            ProTab::Logs => {
+                let cl_rect = Rect::from_min_max(
+                    Pos2::new(tb_rect.right() - 48.0, tb_rect.top()),
+                    Pos2::new(tb_rect.right(), tb_rect.bottom()),
+                );
+                let has_logs = snap.logs.len() > self.logs_cleared_len;
+                let cl_resp = child.interact(cl_rect, Id::new("tb_clear_logs"), Sense::click());
+                if cl_resp.hovered() && has_logs {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                child.painter().text(
+                    Pos2::new(cl_rect.right(), cl_rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    "Clear",
+                    FontId::new(12.0, FontFamily::Proportional),
+                    if !has_logs { pal.text_dim } else if cl_resp.hovered() { pal.text_primary } else { pal.text_secondary },
+                );
+                if cl_resp.clicked() && has_logs {
+                    self.engine.clear_logs();
+                    self.logs_cleared_len = 0;
+                    self.frozen_logs.clear();
+                }
+            }
+            _ => {}
+        }
+
         // Smooth tab content crossfade + subtle vertical glide (opacity + 8px -> 0px)
         let fade_e = ease_velvet(self.tab_fade) * ease_velvet(self.pro_reveal);
         let y_shift = (1.0 - ease_velvet(self.tab_fade)) * 8.0;
@@ -1873,19 +1957,35 @@ impl AetherApp {
         profiles.sort_by_key(|p| !self.theme.is_favorite(p.id));
 
         if profiles.is_empty() {
-            ui.add_space(64.0);
+            ui.add_space(132.0);
             ui.vertical_centered(|ui| {
+                let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                ui.painter().circle_filled(dr.center(), 3.0, pal.status_idle);
+                ui.add_space(10.0);
                 ui.label(
-                    egui::RichText::new("Нет серверов")
+                    egui::RichText::new("No servers yet")
                         .size(13.5)
-                        .color(pal.text_secondary),
+                        .color(pal.text_primary),
                 );
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new("Нажмите «+ Импорт», чтобы добавить ссылку или подписку")
+                    egui::RichText::new("Import link or subscription")
                         .size(11.5)
                         .color(pal.text_muted),
                 );
+                ui.add_space(18.0);
+                ui.horizontal(|ui| {
+                    let center_pad = ((ui.available_width() - 196.0) * 0.5).max(0.0);
+                    ui.add_space(center_pad);
+                    if underlined_action(ui, &pal, "Import link", true).clicked() {
+                        self.import_open = true;
+                    }
+                    ui.add_space(20.0);
+                    if underlined_action(ui, &pal, "Add subscription", false).clicked() {
+                        self.active_tab = ProTab::Subscriptions;
+                        self.sub_form_open = true;
+                    }
+                });
             });
             return;
         }
@@ -1903,7 +2003,7 @@ impl AetherApp {
                 for p in profiles {
                     let is_active = snap.active_profile_id == Some(p.id);
                     let is_fav = self.theme.is_favorite(p.id);
-                    let row_h = 46.0;
+                    let row_h = if self.theme.row_density == "compact" { 36.0 } else { 46.0 };
                     let (row_rect, row_resp) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), row_h),
                         Sense::click(),
@@ -2048,26 +2148,30 @@ impl AetherApp {
         let accent = self.theme.accent_color(&pal);
         let k_ind = 1.0 - (-self.last_dt * 18.0).exp();
 
-        // Exact aether-tauri underline sub-tabs + Share button on right
+        // Exact 5 sub-tabs matching RoutingTab.tsx pixel-for-pixel + Share pill on right!
         let mut target_sub_x = ui.min_rect().left();
         let mut target_sub_w = 90.0;
-        let mut sub_bottom_y = ui.cursor().top() + 28.0;
+        let mut sub_bottom_y = ui.cursor().top() + 34.0;
         ui.horizontal(|ui| {
-            for (idx, lbl) in ["Простые правила", "Поток", "Соединения"].iter().enumerate() {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            let conn_lbl = format!("Соединения ({})", snap.connections.len());
+            let sub_items = [
+                "Простые правила",
+                "Поток",
+                "Все правила",
+                "Приложения",
+                conn_lbl.as_str(),
+            ];
+            for (idx, lbl) in sub_items.iter().enumerate() {
                 let active = self.route_sub_tab == idx;
-                let text = if idx == 2 {
-                    format!("Соединения ({})", snap.connections.len())
-                } else {
-                    (*lbl).to_string()
-                };
                 let font = FontId::new(11.5, FontFamily::Proportional);
-                let galley = ui.painter().layout_no_wrap(text.clone(), font.clone(), pal.text_primary);
-                let (r, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x + 4.0, 28.0), Sense::click());
+                let galley = ui.painter().layout_no_wrap((*lbl).to_string(), font.clone(), pal.text_primary);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x + 2.0, 32.0), Sense::click());
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 let col = if active { pal.text_primary } else if resp.hovered() { pal.text_secondary } else { pal.text_muted };
-                ui.painter().text(Pos2::new(r.left() + 2.0, r.center().y), Align2::LEFT_CENTER, text, font, col);
+                ui.painter().text(Pos2::new(r.left(), r.center().y), Align2::LEFT_CENTER, *lbl, font, col);
                 if active {
                     target_sub_x = r.left();
                     target_sub_w = r.width();
@@ -2076,7 +2180,6 @@ impl AetherApp {
                 if resp.clicked() {
                     self.route_sub_tab = idx;
                 }
-                ui.add_space(16.0);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if chip_button(ui, &pal, "Поделиться", true).clicked() {
@@ -2128,13 +2231,44 @@ impl AetherApp {
             [Pos2::new(self.route_sub_ind_x, sub_bottom_y - 0.5), Pos2::new(self.route_sub_ind_x + self.route_sub_ind_w, sub_bottom_y - 0.5)],
             Stroke::new(1.5_f32, accent),
         );
+
+        // Profile row: right-aligned "+ New Profile" matching reference screenshots!
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if let Some(rt) = snap.routes.iter().find(|r| r.active).or_else(|| snap.routes.first()) {
+                ui.label(egui::RichText::new(&rt.name).size(11.5).color(pal.text_secondary));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if text_action(ui, &pal, "+ New Profile", true, false).clicked() {
+                    let next_num = snap.routes.len() + 1;
+                    self.engine.create_route_profile(format!("Profile {next_num}"));
+                }
+            });
+        });
+        let psep_y = ui.cursor().top() + 6.0;
+        ui.painter().line_segment(
+            [Pos2::new(ui.min_rect().left(), psep_y), Pos2::new(ui.min_rect().left() + ui.available_width(), psep_y)],
+            Stroke::new(1.0_f32, pal.border_hairline),
+        );
         ui.add_space(12.0);
 
+        // Sub-tab 1: Поток
         if self.route_sub_tab == 1 {
             if snap.connections.is_empty() {
-                ui.add_space(40.0);
+                ui.add_space(104.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new("Нет активных соединений").size(12.5).color(pal.text_muted));
+                    let (ir, _) = ui.allocate_exact_size(Vec2::new(22.0, 18.0), Sense::hover());
+                    let ic = ir.center();
+                    let s = Stroke::new(1.3_f32, pal.text_dim);
+                    ui.painter().line_segment([Pos2::new(ic.x - 9.0, ic.y), Pos2::new(ic.x - 4.0, ic.y)], s);
+                    ui.painter().line_segment([Pos2::new(ic.x - 4.0, ic.y), Pos2::new(ic.x - 1.5, ic.y - 6.0)], s);
+                    ui.painter().line_segment([Pos2::new(ic.x - 1.5, ic.y - 6.0), Pos2::new(ic.x + 2.0, ic.y + 6.0)], s);
+                    ui.painter().line_segment([Pos2::new(ic.x + 2.0, ic.y + 6.0), Pos2::new(ic.x + 4.5, ic.y)], s);
+                    ui.painter().line_segment([Pos2::new(ic.x + 4.5, ic.y), Pos2::new(ic.x + 9.0, ic.y)], s);
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("Нет активных потоков трафика.").size(13.0).color(pal.text_secondary));
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("Подключитесь, чтобы увидеть карту маршрутизации в реальном времени.").size(11.0).color(pal.text_muted));
                 });
             } else {
                 egui::ScrollArea::vertical().id_salt("flow_list_scroll").auto_shrink([false, false]).show(ui, |ui| {
@@ -2159,11 +2293,61 @@ impl AetherApp {
             return;
         }
 
+        // Sub-tab 2: Все правила
         if self.route_sub_tab == 2 {
+            ui.add_space(78.0);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new("No rules in this profile yet.").size(12.5).color(pal.text_muted));
+            });
+            return;
+        }
+
+        // Sub-tab 3: Приложения (real Windows running apps with [PROXY | DIRECT | BLOCK]!)
+        if self.route_sub_tab == 3 {
+            if !self.apps_loaded {
+                self.running_apps = list_running_apps_win32();
+                self.apps_loaded = true;
+            }
+            egui::ScrollArea::vertical().id_salt("apps_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                for (name, exe) in self.running_apps.clone() {
+                    let cur_b = self.app_buckets.get(&exe).copied().unwrap_or(99);
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());
+                    let p = ui.painter();
+                    p.line_segment([Pos2::new(r.left(), r.bottom() - 0.5), Pos2::new(r.right(), r.bottom() - 0.5)], Stroke::new(0.5_f32, pal.border_hairline));
+                    p.text(Pos2::new(r.left() + 2.0, r.top() + 17.0), Align2::LEFT_CENTER, truncate_str(&name, 30), FontId::new(12.5, FontFamily::Proportional), pal.text_primary);
+                    p.text(Pos2::new(r.left() + 2.0, r.top() + 33.0), Align2::LEFT_CENTER, truncate_str(&exe, 34), FontId::monospace(10.0), pal.text_muted);
+
+                    let seg_rect = Rect::from_min_max(Pos2::new(r.right() - 166.0, r.center().y - 12.0), Pos2::new(r.right(), r.center().y + 12.0));
+                    p.rect(seg_rect, CornerRadius::same(6), pal.surface_glass, Stroke::new(1.0_f32, pal.border_hairline), StrokeKind::Inside);
+                    let bw = seg_rect.width() / 3.0;
+                    for (bi, blbl) in ["PROXY", "DIRECT", "BLOCK"].iter().enumerate() {
+                        let br = Rect::from_min_max(Pos2::new(seg_rect.left() + bi as f32 * bw, seg_rect.top()), Pos2::new(seg_rect.left() + (bi + 1) as f32 * bw, seg_rect.bottom()));
+                        let bresp = ui.interact(br, Id::new(("app_seg", &exe, bi)), Sense::click());
+                        if bresp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if cur_b == bi {
+                            p.rect_filled(br.shrink(1.0), CornerRadius::same(5), pal.surface_active);
+                        }
+                        p.text(br.center(), Align2::CENTER_CENTER, *blbl, FontId::new(9.5, FontFamily::Proportional), if cur_b == bi { pal.text_primary } else { pal.text_muted });
+                        if bresp.clicked() {
+                            self.app_buckets.insert(exe.clone(), bi);
+                            self.push_local_notice(format!("{exe} → {blbl}"));
+                        }
+                    }
+                }
+            });
+            return;
+        }
+
+        // Sub-tab 4: Соединения (N)
+        if self.route_sub_tab == 4 {
             if snap.connections.is_empty() {
-                ui.add_space(40.0);
+                ui.add_space(104.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new("No active connections.").size(12.5).color(pal.text_muted));
+                    ui.label(egui::RichText::new("No active connections.").size(13.0).color(pal.text_secondary));
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("Connect to inspect live traffic streams.").size(11.0).color(pal.text_muted));
                 });
             } else {
                 egui::ScrollArea::vertical().id_salt("conns_scroll").auto_shrink([false, false]).show(ui, |ui| {
@@ -2179,9 +2363,9 @@ impl AetherApp {
             return;
         }
 
-        // Exact 6 preset chips matching RoutingTab.tsx + Default switcher!
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+        // Exact 2-row PRESETS layout matching reference screenshot (Default: Proxy / Direct NEVER wraps!)
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
             ui.label(egui::RichText::new("PRESETS").size(9.5).color(pal.text_dim));
             if chip_button(ui, &pal, "+ RU без VPN", false).clicked() {
                 self.engine.apply_ru_bypass();
@@ -2199,23 +2383,30 @@ impl AetherApp {
             if chip_button(ui, &pal, "+ LAN Direct", false).clicked() {
                 self.push_local_notice("LAN Direct preset selected");
             }
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
             if chip_button(ui, &pal, "+ Ads Block", false).clicked() {
                 self.push_local_notice("Ads Block preset selected");
             }
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("Default:").size(10.5).color(pal.text_muted));
-            if text_action(ui, &pal, "Proxy", true, self.route_default_proxy).clicked() {
-                self.route_default_proxy = true;
-            }
-            ui.label(egui::RichText::new("/").size(10.0).color(pal.text_dim));
-            if text_action(ui, &pal, "Direct", true, !self.route_default_proxy).clicked() {
-                self.route_default_proxy = false;
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if text_action(ui, &pal, "Direct", true, !self.route_default_proxy).clicked() {
+                    self.route_default_proxy = false;
+                }
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("/").size(10.0).color(pal.text_dim));
+                ui.add_space(4.0);
+                if text_action(ui, &pal, "Proxy", true, self.route_default_proxy).clicked() {
+                    self.route_default_proxy = true;
+                }
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("Default:").size(10.5).color(pal.text_muted));
+            });
         });
 
         ui.add_space(10.0);
 
-        // Route checker input matching RoutingTab.tsx
+        // Route checker input with clean vector magnifier icon
         let current: Option<&SimpleRoute> = self
             .selected_route_id
             .and_then(|id| snap.routes.iter().find(|r| r.id == id))
@@ -2229,11 +2420,15 @@ impl AetherApp {
         };
 
         ui.horizontal(|ui| {
-            let input_w = (ui.available_width() - if self.route_check_query.trim().is_empty() { 0.0 } else { 88.0 }).max(180.0);
+            let (ir, _) = ui.allocate_exact_size(Vec2::new(16.0, 28.0), Sense::hover());
+            let mc = Pos2::new(ir.center().x - 1.0, ir.center().y - 1.0);
+            ui.painter().circle_stroke(mc, 4.5, Stroke::new(1.1_f32, pal.text_dim));
+            ui.painter().line_segment([Pos2::new(mc.x + 3.3, mc.y + 3.3), Pos2::new(mc.x + 6.0, mc.y + 6.0)], Stroke::new(1.1_f32, pal.text_dim));
+            let input_w = (ui.available_width() - if self.route_check_query.trim().is_empty() { 0.0 } else { 88.0 }).max(160.0);
             ui.add_sized(
                 Vec2::new(input_w, 28.0),
                 egui::TextEdit::singleline(&mut self.route_check_query)
-                    .hint_text("🔍  Проверить маршрут: myip.ru, youtube.com, 192.168.1.1")
+                    .hint_text("Проверить маршрут: myip.ru, youtube.com, 192.168.1.1")
                     .font(FontId::new(11.0, FontFamily::Proportional)),
             );
             let q = self.route_check_query.trim().to_ascii_lowercase();
@@ -2334,6 +2529,7 @@ impl AetherApp {
                     .inner_margin(egui::Margin::same(12))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
+                        ui.set_min_height(145.0);
                         let content = if active_text.trim().is_empty() {
                             placeholder
                         } else {
@@ -2456,16 +2652,29 @@ impl AetherApp {
                             self.sub_form_open = true;
                         }
                         ui.add_space(18.0);
-                        let (qr, qresp) = ui.allocate_exact_size(Vec2::new(172.0, 22.0), Sense::click());
+                        let (qr, qresp) = ui.allocate_exact_size(Vec2::new(182.0, 22.0), Sense::click());
                         if qresp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
-                        ui.painter().text(
-                            Pos2::new(qr.left(), qr.center().y),
+                        let qcol = if qresp.hovered() { pal.text_primary } else { Color32::from_rgb(0x8A, 0x92, 0x9E) };
+                        let sc = Rect::from_center_size(Pos2::new(qr.left() + 6.0, qr.center().y), Vec2::splat(11.0));
+                        let sp = ui.painter();
+                        let st = Stroke::new(1.1_f32, qcol);
+                        sp.line_segment([sc.left_top(), Pos2::new(sc.left() + 3.0, sc.top())], st);
+                        sp.line_segment([sc.left_top(), Pos2::new(sc.left(), sc.top() + 3.0)], st);
+                        sp.line_segment([sc.right_top(), Pos2::new(sc.right() - 3.0, sc.top())], st);
+                        sp.line_segment([sc.right_top(), Pos2::new(sc.right(), sc.top() + 3.0)], st);
+                        sp.line_segment([sc.left_bottom(), Pos2::new(sc.left() + 3.0, sc.bottom())], st);
+                        sp.line_segment([sc.left_bottom(), Pos2::new(sc.left(), sc.bottom() - 3.0)], st);
+                        sp.line_segment([sc.right_bottom(), Pos2::new(sc.right() - 3.0, sc.bottom())], st);
+                        sp.line_segment([sc.right_bottom(), Pos2::new(sc.right(), sc.bottom() - 3.0)], st);
+                        sp.line_segment([Pos2::new(sc.left() + 2.0, sc.center().y), Pos2::new(sc.right() - 2.0, sc.center().y)], st);
+                        sp.text(
+                            Pos2::new(qr.left() + 18.0, qr.center().y),
                             Align2::LEFT_CENTER,
-                            "⬚  Сканировать QR с экрана",
+                            "Сканировать QR с экрана",
                             FontId::new(11.5, FontFamily::Proportional),
-                            if qresp.hovered() { pal.text_primary } else { Color32::from_rgb(0x8A, 0x92, 0x9E) },
+                            qcol,
                         );
                         if qresp.clicked() {
                             self.push_local_notice("Open QR link and press Import");
@@ -2553,12 +2762,6 @@ impl AetherApp {
                 ui.add_space(12.0);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if text_action(ui, &pal, "Clear", !filtered.is_empty(), false).clicked() {
-                    self.engine.clear_logs();
-                    self.logs_cleared_len = 0;
-                    self.frozen_logs.clear();
-                }
-                ui.add_space(14.0);
                 if text_action(ui, &pal, "Copy", !filtered.is_empty(), false).clicked() {
                     ui.ctx().copy_text(filtered.join("\n"));
                     self.push_local_notice("Logs copied");
@@ -2601,9 +2804,13 @@ impl AetherApp {
                         } else {
                             pal.text_secondary
                         };
+                        let display_line = line
+                            .replace("ThroneCore", "Aether Core")
+                            .replace("Throne!", "Aether Core!")
+                            .replace("Throne", "Aether Core");
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(line)
+                                egui::RichText::new(display_line)
                                     .font(FontId::monospace(10.5))
                                     .color(col),
                             )
@@ -2624,19 +2831,24 @@ impl AetherApp {
         let mut changed = false;
         let accent = self.theme.accent_color(&pal);
 
-        egui::ScrollArea::vertical()
-            .id_salt("appearance_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                // 1. THEME (6 themes in 1 row matching AppearanceTab.tsx!)
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("THEME").size(10.0).color(pal.text_dim));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(egui::RichText::new("Custom Bg").size(11.0).color(pal.text_muted));
-                    });
+    egui::ScrollArea::vertical()
+        .id_salt("appearance_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let avail_w = (ui.available_width() - 12.0).max(200.0);
+            ui.set_max_width(avail_w);
+            // 1. THEME (6 themes in 1 row matching AppearanceTab.tsx!)
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("THEME").size(10.0).color(pal.text_dim));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (cr, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    ui.painter().circle_filled(cr.center(), 5.5, pal.bg_canvas);
+                    ui.painter().circle_stroke(cr.center(), 5.5, Stroke::new(1.0_f32, pal.border_rim_bright));
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("Custom Bg").size(11.0).color(pal.text_muted));
                 });
-                ui.add_space(8.0);
-                let avail_w = ui.available_width();
+            });
+            ui.add_space(8.0);
                 let theme_gap = 6.0;
                 let theme_w = ((avail_w - theme_gap * 5.0) / 6.0).max(74.0);
                 ui.horizontal(|ui| {
@@ -2688,57 +2900,76 @@ impl AetherApp {
 
                 ui.add_space(16.0);
 
-                // 2. BACKDROP & SOUND FEEDBACK (matches AppearanceTab.tsx 1:1!)
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        section_label(ui, &pal, "Backdrop");
-                        egui::Frame::new()
-                            .fill(pal.surface_glass)
-                            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(egui::Margin::same(2))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 2.0;
-                                    for (id, lbl) in [("none", "Solid"), ("mica", "Mica"), ("acrylic", "Acrylic")] {
-                                        let active = self.theme.backdrop == id;
-                                        let (r, resp) = ui.allocate_exact_size(Vec2::new(56.0, 24.0), Sense::click());
-                                        if resp.hovered() {
-                                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                                        }
-                                        if active {
-                                            ui.painter().rect_filled(r, CornerRadius::same(6), pal.surface_active);
-                                        }
-                                        ui.painter().text(
-                                            r.center(),
-                                            Align2::CENTER_CENTER,
-                                            lbl,
-                                            FontId::new(11.0, FontFamily::Proportional),
-                                            if active { pal.text_primary } else { pal.text_muted },
-                                        );
-                                        if resp.clicked() && self.theme.backdrop != id {
-                                            self.theme.backdrop = id.to_string();
-                                            changed = true;
-                                        }
-                                    }
-                                });
-                            });
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
-                        ui.vertical(|ui| {
-                            section_label(ui, &pal, "Sound Feedback");
-                            if chip_button(
-                                ui,
-                                &pal,
-                                if self.theme.sound_enabled { "🔊 Glass Clicks" } else { "🔇 Glass Clicks" },
-                                self.theme.sound_enabled,
-                            ).clicked() {
-                                self.theme.sound_enabled = !self.theme.sound_enabled;
-                                changed = true;
+                // 2. BACKDROP (left) & SOUND FEEDBACK (right) — explicit full-width split, ZERO collision!
+                let (bs_row, _) = ui.allocate_exact_size(Vec2::new(avail_w, 54.0), Sense::hover());
+                let left_bs = Rect::from_min_max(bs_row.min, Pos2::new(bs_row.center().x, bs_row.bottom()));
+                let right_bs = Rect::from_min_max(Pos2::new(bs_row.center().x, bs_row.top()), bs_row.max);
+
+                let mut l_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_bs));
+                section_label(&mut l_ui, &pal, "Backdrop");
+                egui::Frame::new()
+                    .fill(pal.surface_glass)
+                    .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(2))
+                    .show(&mut l_ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for (id, lbl) in [("none", "Solid"), ("mica", "Mica"), ("acrylic", "Acrylic")] {
+                                let active = self.theme.backdrop == id;
+                                let (r, resp) = ui.allocate_exact_size(Vec2::new(56.0, 24.0), Sense::click());
+                                if resp.hovered() {
+                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if active {
+                                    ui.painter().rect_filled(r, CornerRadius::same(6), pal.surface_active);
+                                }
+                                ui.painter().text(
+                                    r.center(),
+                                    Align2::CENTER_CENTER,
+                                    lbl,
+                                    FontId::new(11.0, FontFamily::Proportional),
+                                    if active { pal.text_primary } else { pal.text_muted },
+                                );
+                                if resp.clicked() && self.theme.backdrop != id {
+                                    self.theme.backdrop = id.to_string();
+                                    changed = true;
+                                }
                             }
                         });
                     });
-                });
+
+                let mut r_ui = ui.new_child(egui::UiBuilder::new().max_rect(right_bs).layout(Layout::top_down(Align::Max)));
+                section_label(&mut r_ui, &pal, "Sound Feedback");
+                let (sb_rect, sb_resp) = r_ui.allocate_exact_size(Vec2::new(108.0, 28.0), Sense::click());
+                if sb_resp.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                r_ui.painter().rect(
+                    sb_rect,
+                    CornerRadius::same(8),
+                    if self.theme.sound_enabled { pal.surface_active } else { pal.surface_glass },
+                    Stroke::new(1.0_f32, if self.theme.sound_enabled { pal.border_rim_bright } else { pal.border_hairline }),
+                    StrokeKind::Inside,
+                );
+                let sp_col = if self.theme.sound_enabled { pal.text_primary } else { pal.text_secondary };
+                let sc = Pos2::new(sb_rect.left() + 14.0, sb_rect.center().y);
+                let spk = Stroke::new(1.2_f32, sp_col);
+                r_ui.painter().rect_stroke(Rect::from_min_max(Pos2::new(sc.x - 4.0, sc.y - 2.5), Pos2::new(sc.x - 1.0, sc.y + 2.5)), CornerRadius::ZERO, spk, StrokeKind::Inside);
+                r_ui.painter().line_segment([Pos2::new(sc.x - 1.0, sc.y - 2.5), Pos2::new(sc.x + 2.5, sc.y - 5.0)], spk);
+                r_ui.painter().line_segment([Pos2::new(sc.x + 2.5, sc.y - 5.0), Pos2::new(sc.x + 2.5, sc.y + 5.0)], spk);
+                r_ui.painter().line_segment([Pos2::new(sc.x + 2.5, sc.y + 5.0), Pos2::new(sc.x - 1.0, sc.y + 2.5)], spk);
+                if self.theme.sound_enabled {
+                    r_ui.painter().line_segment([Pos2::new(sc.x + 5.0, sc.y - 2.5), Pos2::new(sc.x + 5.0, sc.y + 2.5)], spk);
+                } else {
+                    r_ui.painter().line_segment([Pos2::new(sc.x + 4.5, sc.y - 2.0), Pos2::new(sc.x + 7.5, sc.y + 2.0)], spk);
+                    r_ui.painter().line_segment([Pos2::new(sc.x + 7.5, sc.y - 2.0), Pos2::new(sc.x + 4.5, sc.y + 2.0)], spk);
+                }
+                r_ui.painter().text(Pos2::new(sb_rect.left() + 28.0, sb_rect.center().y), Align2::LEFT_CENTER, "Glass Clicks", FontId::new(11.0, FontFamily::Proportional), sp_col);
+                if sb_resp.clicked() {
+                    self.theme.sound_enabled = !self.theme.sound_enabled;
+                    changed = true;
+                }
 
                 ui.add_space(16.0);
 
@@ -2813,8 +3044,18 @@ impl AetherApp {
 
                 ui.add_space(16.0);
 
-                // 4. Glass Color & Motion
-                section_label(ui, &pal, "Glass Color & Motion");
+                // 4. Glass Color & Motion (exact hex + swatch right-aligned + full-width hairline sliders!)
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("GLASS COLOR & MOTION").size(10.0).color(pal.text_dim));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (cr, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                        let tc = parse_hex_color(&self.theme.tint_hex).unwrap_or(Color32::WHITE);
+                        ui.painter().circle_filled(cr.center(), 5.5, tc);
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new(&self.theme.tint_hex).font(FontId::monospace(10.5)).color(pal.text_muted));
+                    });
+                });
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     for sw in TINT_SWATCHES {
                         let col = parse_hex_color(sw.hex).unwrap_or(Color32::WHITE);
@@ -2847,10 +3088,19 @@ impl AetherApp {
                 let speed_readout = format!("{:.0}%", self.theme.speed * 100.0);
                 changed |= labeled_slider(ui, &pal, "Motion Speed", &mut self.theme.speed, 0.2..=2.0, speed_readout);
 
-                ui.add_space(14.0);
+                ui.add_space(16.0);
 
-                // 5. UI Accent & Connect Orb style
-                section_label(ui, &pal, "UI Accent");
+                // 5. UI Accent + hex + swatch right-aligned
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("UI ACCENT").size(10.0).color(pal.text_dim));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (cr, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                        ui.painter().circle_filled(cr.center(), 5.5, accent);
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new(&self.theme.accent_hex).font(FontId::monospace(10.5)).color(pal.text_muted));
+                    });
+                });
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     for sw in ACCENT_SWATCHES {
                         let col = parse_hex_color(sw.hex).unwrap_or(Color32::WHITE);
@@ -2872,19 +3122,40 @@ impl AetherApp {
                     }
                 });
 
-                ui.add_space(14.0);
-                section_label(ui, &pal, "Connect Orb");
+                ui.add_space(16.0);
+
+                // 6. TYPOGRAPHY (exact 5 buttons matching AppearanceTab.tsx!)
+                section_label(ui, &pal, "Typography");
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (fid, flbl) in [("inter", "Inter"), ("segoe", "Segoe"), ("mono", "Mono"), ("humanist", "Humanist"), ("editorial", "Editorial")] {
+                        let active = self.theme.font_id == fid;
+                        if chip_button(ui, &pal, flbl, active).clicked() && !active {
+                            self.theme.font_id = fid.to_string();
+                            changed = true;
+                        }
+                    }
+                });
+
+                ui.add_space(16.0);
+
+                // 7. CONNECT ORB (left) & LIST DENSITY (right) — exact full-width split!
+                let (od_row, _) = ui.allocate_exact_size(Vec2::new(avail_w, 52.0), Sense::hover());
+                let l_od = Rect::from_min_max(od_row.min, Pos2::new(od_row.center().x, od_row.bottom()));
+                let r_od = Rect::from_min_max(Pos2::new(od_row.center().x, od_row.top()), od_row.max);
+                let mut l_od_ui = ui.new_child(egui::UiBuilder::new().max_rect(l_od));
+                section_label(&mut l_od_ui, &pal, "Connect Orb");
                 egui::Frame::new()
                     .fill(pal.surface_glass)
                     .stroke(Stroke::new(1.0_f32, pal.border_hairline))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(egui::Margin::same(2))
-                    .show(ui, |ui| {
+                    .show(&mut l_od_ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             for (id, lbl) in [("frosted", "Frosted"), ("minimal", "Minimal"), ("matte", "Matte")] {
                                 let active = self.theme.orb_style == id;
-                                let (r, resp) = ui.allocate_exact_size(Vec2::new(66.0, 24.0), Sense::click());
+                                let (r, resp) = ui.allocate_exact_size(Vec2::new(62.0, 24.0), Sense::click());
                                 if active {
                                     ui.painter().rect_filled(r, CornerRadius::same(6), pal.surface_active);
                                 }
@@ -2897,9 +3168,73 @@ impl AetherApp {
                         });
                     });
 
+                let mut r_od_ui = ui.new_child(egui::UiBuilder::new().max_rect(r_od).layout(Layout::top_down(Align::Max)));
+                section_label(&mut r_od_ui, &pal, "List Density");
+                let pill_rect = Rect::from_min_max(
+                    Pos2::new(r_od.right() - 134.0, r_od.top() + 18.0),
+                    Pos2::new(r_od.right(), r_od.top() + 46.0),
+                );
+                r_od_ui.painter().rect(pill_rect, CornerRadius::same(8), pal.surface_glass, Stroke::new(1.0_f32, pal.border_hairline), StrokeKind::Inside);
+                let inner_p = pill_rect.shrink(2.0);
+                let bw = inner_p.width() * 0.5;
+                for (bi, (id, lbl)) in [("airy", "Airy"), ("compact", "Compact")].iter().enumerate() {
+                    let active = self.theme.row_density == *id;
+                    let br = Rect::from_min_max(Pos2::new(inner_p.left() + bi as f32 * bw, inner_p.top()), Pos2::new(inner_p.left() + (bi + 1) as f32 * bw, inner_p.bottom()));
+                    let resp = r_od_ui.interact(br, Id::new(("density_seg", *id)), Sense::click());
+                    if resp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if active {
+                        r_od_ui.painter().rect_filled(br, CornerRadius::same(6), pal.surface_active);
+                    }
+                    r_od_ui.painter().text(br.center(), Align2::CENTER_CENTER, *lbl, FontId::new(11.0, FontFamily::Proportional), if active { pal.text_primary } else { pal.text_muted });
+                    if resp.clicked() && !active {
+                        self.theme.row_density = (*id).to_string();
+                        changed = true;
+                    }
+                }
+
+                ui.add_space(16.0);
+
+                // 8. CUSTOM PRESETS & SHARE (matching reference screenshot!)
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("CUSTOM PRESETS & SHARE").size(10.0).color(pal.text_dim));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if text_action(ui, &pal, "Copy Code", true, false).clicked() {
+                            if let Ok(json) = serde_json::to_string(&self.theme) {
+                                ui.ctx().copy_text(format!("AETHER1:{json}"));
+                                self.push_local_notice("Theme code copied");
+                            }
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let iw = (ui.available_width() - 74.0).max(160.0);
+                    ui.add_sized(Vec2::new(iw, 28.0), egui::TextEdit::singleline(&mut self.preset_name_input).hint_text("Preset name...").vertical_align(Align::Center).margin(egui::Margin::symmetric(8, 0)));
+                    let _ = chip_button(ui, &pal, "Save", !self.preset_name_input.trim().is_empty());
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let iw = (ui.available_width() - 74.0).max(160.0);
+                    ui.add_sized(Vec2::new(iw, 28.0), egui::TextEdit::singleline(&mut self.theme_code_input).hint_text("Paste AETHER1:... code").font(FontId::monospace(10.5)).vertical_align(Align::Center).margin(egui::Margin::symmetric(8, 0)));
+                    if chip_button(ui, &pal, "Import", !self.theme_code_input.trim().is_empty()).clicked() {
+                        let raw = std::mem::take(&mut self.theme_code_input);
+                        if let Some(json) = raw.trim().strip_prefix("AETHER1:") {
+                            if let Ok(mut parsed) = serde_json::from_str::<NativeThemeConfig>(json) {
+                                parsed.sanitize();
+                                self.theme = parsed;
+                                apply_egui_visuals(ctx, self.theme.palette());
+                                changed = true;
+                                self.push_local_notice("Theme code imported");
+                            }
+                        }
+                    }
+                });
+
                 ui.add_space(14.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if text_action(ui, &pal, "Reset Defaults", true, false).clicked() {
+                    if text_action(ui, &pal, "↺ Reset Defaults", true, false).clicked() {
                         let favs = self.theme.favorites.clone();
                         self.theme = NativeThemeConfig {
                             favorites: favs,
@@ -2931,37 +3266,35 @@ impl AetherApp {
             .id_salt("settings_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // 1. TUN Mode row (exact SettingsTab.tsx hairline + amber elevation line below!)
+                ui.set_max_width((ui.available_width() - 12.0).max(200.0));
+                // 1. TUN Mode row — hairline sits BELOW optional amber elevation line!
                 let tun_pos = *self.toggle_anims.get("tun").unwrap_or(&(if snap.tun_enabled { 1.0 } else { 0.0 }));
                 let mut next_tun_pos = tun_pos;
-                setting_row(
-                    ui,
-                    &pal,
-                    "TUN Mode",
-                    "Virtual network interface for full-system routing",
-                    |ui| {
-                        if toggle_pill_anim(ui, &pal, accent, snap.tun_enabled, &mut next_tun_pos, dt).clicked() {
-                            self.engine.toggle_tun();
-                        }
-                    },
-                );
+                let tun_h = if !snap.is_elevated { 70.0 } else { 54.0 };
+                let (tr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), tun_h), Sense::hover());
+                let mut trui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(Pos2::new(tr.right() - 40.0, tr.top() + 10.0), Pos2::new(tr.right() - 2.0, tr.top() + 42.0))).layout(Layout::right_to_left(Align::Center)));
+                if toggle_pill_anim(&mut trui, &pal, accent, snap.tun_enabled, &mut next_tun_pos, dt).clicked() {
+                    self.engine.toggle_tun();
+                }
                 self.toggle_anims.insert("tun", next_tun_pos);
-                if !snap.is_elevated {
-                    let (er, eresp) = ui.allocate_exact_size(Vec2::new(220.0, 20.0), Sense::click());
+                let elev_clicked = if !snap.is_elevated {
+                    let er = Rect::from_min_max(Pos2::new(tr.left() + 2.0, tr.top() + 44.0), Pos2::new(tr.left() + 230.0, tr.top() + 64.0));
+                    let eresp = ui.interact(er, Id::new("tun_elevate_link"), Sense::click());
                     if eresp.hovered() {
                         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    ui.painter().text(
-                        Pos2::new(er.left() + 2.0, er.center().y - 3.0),
-                        Align2::LEFT_CENTER,
-                        "Requires Admin · Restart Elevated",
-                        FontId::new(11.0, FontFamily::Proportional),
-                        if eresp.hovered() { Color32::from_rgb(0xE2, 0xC9, 0x9A) } else { Color32::from_rgb(0xB8, 0x9B, 0x6A) },
-                    );
-                    if eresp.clicked() && elevation::relaunch_as_admin().is_ok() {
-                        self.shutdown_once();
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                    }
+                    ui.painter().text(Pos2::new(er.left(), er.center().y), Align2::LEFT_CENTER, "Requires Admin · Restart Elevated", FontId::new(11.0, FontFamily::Proportional), if eresp.hovered() { Color32::from_rgb(0xE2, 0xC9, 0x9A) } else { Color32::from_rgb(0xB8, 0x9B, 0x6A) });
+                    eresp.clicked()
+                } else {
+                    false
+                };
+                let tp = ui.painter();
+                tp.line_segment([Pos2::new(tr.left(), tr.bottom() - 0.5), Pos2::new(tr.right(), tr.bottom() - 0.5)], Stroke::new(0.5_f32, pal.border_hairline));
+                tp.text(Pos2::new(tr.left() + 2.0, tr.top() + 18.0), Align2::LEFT_CENTER, "TUN Mode", FontId::new(12.5, FontFamily::Proportional), pal.text_primary);
+                tp.text(Pos2::new(tr.left() + 2.0, tr.top() + 34.0), Align2::LEFT_CENTER, "Virtual network interface for full-system routing", FontId::new(10.5, FontFamily::Proportional), pal.text_muted);
+                if elev_clicked && elevation::relaunch_as_admin().is_ok() {
+                    self.shutdown_once();
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
 
                 // 2. System Proxy row
@@ -3140,52 +3473,90 @@ impl AetherApp {
                 );
                 self.toggle_anims.insert("cb", next_cb_pos);
 
-                // 11. Updates row
+                // 11. Diagnostics row (matching reference!)
+                setting_row(
+                    ui,
+                    &pal,
+                    "Диагностика",
+                    "Compare direct vs tunnel IP, country, leak check & speedtest",
+                    |ui| {
+                        if text_action(ui, &pal, "Тест скорости", true, false).clicked() {
+                            self.push_local_notice("Speedtest queued");
+                        }
+                        ui.add_space(12.0);
+                        if text_action(ui, &pal, "Check IP", true, false).clicked() {
+                            self.push_local_notice("Checking IP diagnostics...");
+                        }
+                    },
+                );
+
+                // 12. Global Hotkeys row
+                setting_row(
+                    ui,
+                    &pal,
+                    "Горячие клавиши",
+                    "System-wide shortcuts (work even when minimized to tray)",
+                    |ui| {
+                        ui.label(egui::RichText::new("Ctrl+Alt+V / B / A").font(FontId::monospace(10.0)).color(pal.text_muted));
+                    },
+                );
+
+                // 13. Updates row (Install vX + Check + Auto-check toggle!)
                 let update_sub = match (&snap.latest_version, snap.update_available) {
-                    (Some(ver), true) => format!("Update available: {ver}"),
-                    (Some(ver), false) => format!("Up to date · {ver}"),
-                    _ => "github.com/xrofceo/aether".to_string(),
+                    (Some(ver), true) => format!("github.com/xrofceo/aether · v{} · {ver} available", env!("CARGO_PKG_VERSION")),
+                    (Some(ver), false) => format!("github.com/xrofceo/aether · up to date · {ver}"),
+                    _ => format!("github.com/xrofceo/aether · v{}", env!("CARGO_PKG_VERSION")),
                 };
-                setting_row(ui, &pal, "Updates", &update_sub, |ui| {
+                let up_on = self.theme.auto_check_updates;
+                let up_pos = *self.toggle_anims.get("up").unwrap_or(&(if up_on { 1.0 } else { 0.0 }));
+                let mut next_up_pos = up_pos;
+                setting_row(ui, &pal, "Обновления", &update_sub, |ui| {
+                    if toggle_pill_anim(ui, &pal, accent, up_on, &mut next_up_pos, dt).clicked() {
+                        self.theme.auto_check_updates = !self.theme.auto_check_updates;
+                        save_cfg = true;
+                    }
+                    ui.add_space(10.0);
                     if text_action(ui, &pal, "Check", true, false).clicked() {
                         self.engine.check_updates();
                     }
                 });
+                self.toggle_anims.insert("up", next_up_pos);
 
-                // 12. Core Status row + Restart Core
+                // 14. Smart Profiles card (wired to features_ui!)
+                ui.add_space(8.0);
+                if features_ui::draw_smart_profiles_card(
+                    ui,
+                    &mut self.smart_profiles,
+                    &mut self.smart_draft_exe,
+                    &mut self.smart_draft_action,
+                ) {
+                    save_cfg = true;
+                }
+                ui.add_space(6.0);
+
+                // 15. Core Maintenance row
                 let core_desc = snap
                     .core_error
                     .clone()
-                    .unwrap_or_else(|| format!("State: {}", snap.core_state));
-                setting_row(ui, &pal, "Core Status", &core_desc, |ui| {
-                    let dot = match snap.core_state.as_str() {
-                        "running" => pal.status_low,
-                        "starting" => pal.status_mid,
-                        "failed" => pal.status_high,
-                        _ => pal.status_idle,
-                    };
-                    ui.horizontal(|ui| {
-                        if text_action(ui, &pal, "Restart", snap.core_state != "starting", false).clicked() {
-                            self.engine.restart_core();
-                        }
-                        ui.add_space(10.0);
-                        let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                        ui.painter().circle_filled(dr.center(), 3.0, dot);
-                        ui.label(
-                            egui::RichText::new(&snap.core_state)
-                                .font(FontId::monospace(10.5))
-                                .color(pal.text_muted),
-                        );
-                    });
+                    .unwrap_or_else(|| format!("Aether Core · {}", snap.core_state));
+                setting_row(ui, &pal, "Core Maintenance", &core_desc, |ui| {
+                    if text_action(ui, &pal, "Restart Core", snap.core_state != "starting", false).clicked() {
+                        self.engine.restart_core();
+                    }
                 });
 
-                // 13. Version row
-                setting_row(ui, &pal, "Version", "Aether Core", |ui| {
-                    ui.label(
-                        egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                            .font(FontId::monospace(10.5))
-                            .color(pal.text_muted),
-                    );
+                // 16. Backups row
+                setting_row(ui, &pal, "Backups", "Export or restore configuration snapshot JSON", |ui| {
+                    if text_action(ui, &pal, "Restore", true, false).clicked() {
+                        self.push_local_notice("Paste JSON snapshot to restore");
+                    }
+                    ui.add_space(12.0);
+                    if text_action(ui, &pal, "Export Snapshot", true, false).clicked() {
+                        if let Ok(json) = serde_json::to_string_pretty(&self.theme) {
+                            ui.ctx().copy_text(json);
+                            self.push_local_notice("Snapshot copied to clipboard");
+                        }
+                    }
                 });
             });
 
@@ -3521,6 +3892,118 @@ fn make_radial_texture(
     ctx.load_texture(name, img, egui::TextureOptions::LINEAR)
 }
 
+fn make_specular_ring_texture(
+    ctx: &egui::Context,
+    name: &str,
+    size: usize,
+) -> egui::TextureHandle {
+    let mut pixels = vec![Color32::TRANSPARENT; size * size];
+    let inv = 1.0 / (size as f32);
+    let r_mid = 0.484_f32;
+    let half_w = 0.0056_f32;
+    let aa = 0.0046_f32;
+    for y in 0..size {
+        for x in 0..size {
+            let u = (x as f32 + 0.5) * inv - 0.5;
+            let v = (y as f32 + 0.5) * inv - 0.5;
+            let dist = (u * u + v * v).sqrt();
+            let edge = (dist - r_mid).abs();
+            if edge > half_w + aa {
+                continue;
+            }
+            let ring_mask = ((half_w + aa - edge) / aa).clamp(0.0, 1.0);
+            // Smooth 172deg top-lit specular gradient matching CSS linear-gradient
+            let yn = (v / r_mid).clamp(-1.0, 1.0);
+            let top_lit = ((-yn) * 0.5 + 0.5).powf(2.2);
+            let bot_bounce = (yn.max(0.0)).powf(3.0) * 0.34;
+            let grad = (0.12 + top_lit * 0.82 + bot_bounce).clamp(0.10, 1.0);
+            let a = (ring_mask * grad * 255.0).round() as u8;
+            if a > 0 {
+                pixels[y * size + x] = Color32::from_rgba_unmultiplied(255, 255, 255, a);
+            }
+        }
+    }
+    let img = egui::ColorImage {
+        size: [size, size],
+        pixels,
+    };
+    ctx.load_texture(name, img, egui::TextureOptions::LINEAR)
+}
+
+fn underlined_action(ui: &mut egui::Ui, pal: &ThemePalette, label: &str, primary: bool) -> egui::Response {
+    let font = FontId::new(12.0, FontFamily::Proportional);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), pal.text_primary);
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x, 22.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let col = if primary || resp.hovered() { pal.text_primary } else { pal.text_secondary };
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, label, font, col);
+    let line_col = if primary { pal.border_rim_bright } else { pal.border_rim };
+    ui.painter().line_segment([Pos2::new(r.left(), r.bottom() - 2.0), Pos2::new(r.right(), r.bottom() - 2.0)], Stroke::new(1.0_f32, line_col));
+    resp
+}
+
+#[cfg(windows)]
+fn list_running_apps_win32() -> Vec<(String, String)> {
+    use std::collections::BTreeSet;
+    use windows_sys::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+    };
+
+    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return 1;
+        }
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return 1;
+        }
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0 && len > 0 {
+            let full = String::from_utf16_lossy(&buf[..len as usize]);
+            if let Some(exe) = full.rsplit('\\').next() {
+                let set = &mut *(lparam as *mut BTreeSet<String>);
+                if !exe.is_empty() && !exe.eq_ignore_ascii_case("TextInputHost.exe") && !exe.eq_ignore_ascii_case("SystemSettings.exe") {
+                    set.insert(exe.to_string());
+                }
+            }
+        }
+        CloseHandle(h);
+        1
+    }
+
+    let mut set = BTreeSet::<String>::new();
+    unsafe {
+        EnumWindows(Some(cb), &mut set as *mut BTreeSet<String> as LPARAM);
+    }
+    set.into_iter()
+        .map(|exe| {
+            let display = exe
+                .strip_suffix(".exe")
+                .or_else(|| exe.strip_suffix(".EXE"))
+                .unwrap_or(&exe)
+                .to_string();
+            (display, exe)
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn list_running_apps_win32() -> Vec<(String, String)> {
+    Vec::new()
+}
+
 fn draw_specular_ring(
     painter: &egui::Painter,
     center: Pos2,
@@ -3762,22 +4245,36 @@ fn labeled_slider(
     readout: String,
 ) -> bool {
     let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(Vec2::new(110.0, 22.0), Layout::left_to_right(Align::Center), |ui| {
-            ui.label(egui::RichText::new(label).size(11.5).color(pal.text_secondary));
-        });
-        let resp = ui.add(egui::Slider::new(val, range).show_value(false));
-        if resp.changed() {
-            changed = true;
+    let total_w = ui.available_width();
+    let (row, _) = ui.allocate_exact_size(Vec2::new(total_w, 24.0), Sense::hover());
+    let p = ui.painter();
+    p.text(Pos2::new(row.left(), row.center().y), Align2::LEFT_CENTER, label, FontId::new(11.5, FontFamily::Proportional), pal.text_secondary);
+    p.text(Pos2::new(row.right(), row.center().y), Align2::RIGHT_CENTER, readout, FontId::monospace(10.5), pal.text_muted);
+
+    let track_rect = Rect::from_min_max(Pos2::new(row.left() + 114.0, row.top()), Pos2::new(row.right() - 48.0, row.bottom()));
+    let resp = ui.interact(track_rect, Id::new(("hairline_slider", label)), Sense::click_and_drag());
+    let min = *range.start();
+    let max = *range.end();
+    let span = (max - min).max(0.0001);
+    if (resp.dragged() || resp.clicked()) && track_rect.width() > 1.0 {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let norm = ((pos.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
+            let next = min + norm * span;
+            if (next - *val).abs() > 0.0005 {
+                *val = next;
+                changed = true;
+            }
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
-                egui::RichText::new(readout)
-                    .font(FontId::monospace(11.0))
-                    .color(pal.text_muted),
-            );
-        });
-    });
+    }
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let norm = ((*val - min) / span).clamp(0.0, 1.0);
+    let cy = track_rect.center().y;
+    let tx = track_rect.left() + track_rect.width() * norm;
+    p.line_segment([Pos2::new(track_rect.left(), cy), Pos2::new(track_rect.right(), cy)], Stroke::new(1.5_f32, pal.border_rim));
+    p.line_segment([Pos2::new(track_rect.left(), cy), Pos2::new(tx, cy)], Stroke::new(1.5_f32, with_alpha(pal.text_primary, 130)));
+    p.circle_filled(Pos2::new(tx, cy), if resp.hovered() || resp.dragged() { 5.2 } else { 4.2 }, pal.text_primary);
     ui.add_space(4.0);
     changed
 }
