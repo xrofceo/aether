@@ -11,6 +11,7 @@ dist-ssr/
 # Rust / Tauri build
 src-tauri/target/
 src-tauri/gen/
+native/target/
 
 # Headless Throne sidecar binaries (downloaded/bundled separately)
 src-tauri/binaries/*.exe

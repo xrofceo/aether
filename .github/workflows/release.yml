@@ -29,7 +29,9 @@ jobs:
       - name: Cache Cargo registry & target
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            native
 
       - name: Install frontend dependencies
         run: npm ci
@@ -50,14 +52,37 @@ jobs:
             Copy-Item "$root\rule-sets" -Destination $binDir -Recurse -Force
           }
 
-      - name: Build Tauri NSIS installer
+      - name: Build Aether Native, Lite & Custom Installer
+        shell: pwsh
+        run: |
+          Push-Location native
+          cargo build --release --workspace
+          Pop-Location
+
+      - name: Build Aether Web (Tauri NSIS) & Publish Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'Aether ${{ github.ref_name }}'
-          releaseBody: 'Automated Windows x64 NSIS release build of Aether.'
+          releaseBody: |
+            Aether ${{ github.ref_name }} — choose your edition via **AetherSetup.exe**:
+            - **Aether Web** (`Aether_${{ github.ref_name }}_x64-setup.exe`) — Tauri v2 + WebGL2 full studio UX
+            - **Aether Native** (`aether-native.exe`) — Pure Rust + wgpu + WGSL glass shaders (~30 MB RAM, 0 WebView2)
+            - **Aether Lite** (`aether-lite.exe`) — Pure Win32 GDI minimal (~10 MB RAM, 0% GPU, instant launch)
           releaseDraft: false
           prerelease: false
           args: --bundles nsis
+
+      - name: Upload Native, Lite & Custom Installer to Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release upload $tag `
+            "native\target\release\aether-native.exe" `
+            "native\target\release\aether-lite.exe" `
+            "native\target\release\AetherSetup.exe" `
+            --clobber

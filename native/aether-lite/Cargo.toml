@@ -1,0 +1,13 @@
+[package]
+name = "aether-lite"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+aether-core = { path = "../aether-core" }
+windows-sys = { workspace = true, features = [
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_UI_HiDpi",
+] }

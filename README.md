@@ -1,37 +1,45 @@
 # Aether
 
-Ultra-minimalist, shader-driven native Windows desktop VPN client powered by **Headless Throne** and built with **Tauri v2** (Rust + React + TypeScript + Tailwind CSS + Framer Motion + raw WebGL2 GLSL).
+Ultra-minimalist, shader-driven Windows desktop VPN client powered by **Headless Throne**.
+
+Install any edition via **`AetherSetup.exe`** — a custom lightweight Win32 installer:
+
+| Edition | Stack | Memory | GPU | Best for |
+| --- | --- | --- | --- | --- |
+| **Aether Web** | Tauri v2 · WebGL2 | ~180 MB | Low-power GPU | Full studio UX, Mica/Acrylic, QR, traffic charts |
+| **Aether Native** | Pure Rust · `wgpu` + `egui` | ~30 MB | Native DX12/Vulkan | All WGSL glass visuals, zero WebView2 |
+| **Aether Lite** | Pure Win32 GDI | ~10 MB | 0% GPU | Instant launch, laptops & gaming |
+
+All three editions share the same data directory (`%LOCALAPPDATA%\app.aether.vpn\throne-data`), servers, subscriptions, and routing rules via `throne-client`.
 
 ## Features
 
-- **Compact (`380×580`) & Pro (`980×580`) modes** — frameless window with choreographed transition and system tray integration.
-- **Transparent WebGL2 Glass Shaders** — blown borosilicate glass ribbon (`Liquid Glass`, `Chrome Silk`, `Prism Crystal`) plus alternative 3D visuals (`Obsidian Knot`, `Orbital Rings`, `Glass Horizon`, `Minimal Off`) with `0% GPU` pause when hidden.
-- **Deep Customization (`Appearance`)** — 5 themes (including light `Nordic Frost`), custom background/ribbon/accent colors, shader luminance/speed/tint sliders, 5 fonts, 3 orb styles, and row density.
-- **Auto Best Server** — 1-click latency sweep across all servers that selects and connects to the lowest-ping reachable node.
-- **Native Windows Integration** — Win32 Job Object sidecar lifecycle (`Throne.exe` / `ThroneCore.exe`), native Windows System Proxy manager with crash/exit cleanup, UAC elevation flow for TUN/Kill Switch, and deep-link URI import.
-- **Throne Routing Profiles** — Simple Rules editor with 1-click `RU без VPN` (`+ geosite-ru-blocked` via VPN), `LAN Direct`, and `Ads Block` presets.
-- **GitHub Releases Auto-Updater** — checks `xrofceo/aether/releases/latest`, verifies SHA-256 digest when provided, and silently installs + restarts.
+- **Compact (`380×580`) & Pro (`980×580`) modes** with seamless toggle and system tray integration.
+- **Transparent Blown-Glass Shaders** — `Liquid Glass`, `Chrome Silk`, `Prism Crystal`, `Obsidian Knot`, `Orbital Rings`, `Glass Horizon`, `Liquid Lens`, `Mobius Glass`, `Traffic Aurora`, and `Minimal Off`.
+- **Auto Best Server** — 1-click latency sweep selecting and connecting to the lowest-ping reachable node.
+- **Routing Profiles** — `RU без VPN` (`+ geosite-ru-blocked` via VPN), `YT + AI`, `Банки`, `Игры`, `LAN Direct`, `Ads Block`, route checker, Per-App split tunneling, and rule ordering.
+- **Native Windows Integration** — Win32 Job Object sidecar lifecycle (`Throne.exe` / `ThroneCore.exe`), native System Proxy manager with crash/exit cleanup, UAC elevation helper, autostart, global hotkeys (`Ctrl+Alt+V/B/A`), and GitHub Releases auto-updater.
+
+## Build Locally
+
+```powershell
+# Aether Native, Lite & Custom Installer
+cd native
+cargo build --release --workspace
+
+# Aether Web (Tauri v2 NSIS)
+cd ..
+npm.cmd install
+npx.cmd tauri build --bundles nsis
+```
 
 ## Automated Releases
 
-Tag a new version matching `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`:
+Tag a new version matching `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and `native/Cargo.toml`:
 
 ```powershell
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.3.0
+git push origin v0.3.0
 ```
 
-`.github/workflows/release.yml` downloads Headless Throne binaries, builds the Windows x64 NSIS installer, and publishes the release automatically.
-
-## Development
-
-```powershell
-npm.cmd install
-npm.cmd run dev
-```
-
-To build the Windows NSIS installer locally:
-
-```powershell
-npx.cmd tauri build --bundles nsis
-```
+`.github/workflows/release.yml` builds and publishes all four artifacts (`AetherSetup.exe`, `aether-native.exe`, `aether-lite.exe`, and `Aether_<ver>_x64-setup.exe`).
