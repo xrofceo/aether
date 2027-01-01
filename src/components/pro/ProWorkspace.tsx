@@ -8,6 +8,7 @@ import {
 import { useFeatures } from '../../state/FeaturesContext';
 import { useI18n } from '../../i18n';
 import { TrafficChartPopover } from '../TrafficChartPopover';
+import { isAndroidEnv } from '../../lib/windowBridge';
 import {
   AETHER_SPRING,
   PRO_PANEL_VARIANTS,
@@ -57,6 +58,7 @@ export function ProWorkspace() {
   const { trafficSamples, pauseLabel, resumeFromPause } = useFeatures();
   const { t } = useI18n();
   const prefersReducedMotion = useReducedMotion();
+  const android = isAndroidEnv();
   const [syncingAll, setSyncingAll] = useState(false);
   const [chartOpen, setChartOpen] = useState(false);
 
@@ -161,14 +163,20 @@ export function ProWorkspace() {
       initial="hidden"
       animate="visible"
       exit="exit"
-      className="flex-1 min-w-0 h-full pt-[38px] border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex flex-col relative overflow-hidden"
+      className={`flex-1 min-w-0 h-full bg-[var(--bg-canvas)] flex flex-col relative overflow-hidden ${
+        android ? 'pt-[calc(38px+env(safe-area-inset-top))]' : 'pt-[38px] border-l border-[var(--border-hairline)]'
+      }`}
     >
       {/* Top Tab Bar */}
-      <div className="h-[48px] shrink-0 px-6 flex items-center justify-between gap-3 border-b border-[var(--border-hairline)]">
+      <div className={`h-[46px] shrink-0 flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] ${
+        android ? 'px-4' : 'px-6 gap-3 h-[48px]'
+      }`}>
         <div
           role="tablist"
           aria-label="Pro workspace sections"
-          className="flex items-center gap-5 h-full min-w-0"
+          className={`flex items-center h-full min-w-0 ${
+            android ? 'gap-4 overflow-x-auto no-scrollbar flex-1' : 'gap-5'
+          }`}
         >
           {TAB_IDS.map((tabId) => {
             const isActive = activeTab === tabId;
@@ -235,7 +243,9 @@ export function ProWorkspace() {
       </div>
 
       {/* Tab Viewport */}
-      <div className="flex-1 min-h-0 overflow-y-auto aether-scroll px-6 py-3 relative">
+      <div className={`flex-1 min-h-0 overflow-y-auto aether-scroll relative ${
+        android ? 'px-4 py-2.5' : 'px-6 py-3'
+      }`}>
         <AnimatePresence mode="wait">
           <motion.div
             key={activeTab}
@@ -261,7 +271,9 @@ export function ProWorkspace() {
       </div>
 
       {/* Bottom Telemetry Footer */}
-      <footer className="h-[44px] shrink-0 px-8 flex items-center justify-between text-[11.5px] tabular-nums relative">
+      <footer className={`h-[40px] shrink-0 flex items-center justify-between text-[11px] tabular-nums relative ${
+        android ? 'px-4 border-t border-[var(--border-hairline)]/60' : 'h-[44px] px-8 text-[11.5px]'
+      }`}>
         <div
           aria-live="polite"
           className="text-[11px] text-[var(--text-muted)] tracking-[0.005em] min-w-0 truncate flex items-center gap-3"

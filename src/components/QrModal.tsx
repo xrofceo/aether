@@ -12,7 +12,7 @@ import QRCode from 'qrcode';
 import jsQR from 'jsqr';
 import { useI18n } from '../i18n';
 import { scanQrFromScreen } from '../lib/qrScreenScan';
-import { isTauriEnv } from '../lib/windowBridge';
+import { isAndroidEnv, isTauriEnv } from '../lib/windowBridge';
 import { MODAL_BACKDROP_VARIANTS, MODAL_PANEL_VARIANTS } from '../motion/presets';
 
 export type QrModalMode = 'show' | 'scan';
@@ -391,6 +391,7 @@ export function QrModal({
                     {t.qrModal.subtitleScan}
                   </p>
 
+                  {!isAndroidEnv() && (
                   <button
                     type="button"
                     disabled={scanningScreen || decoding}
@@ -406,6 +407,7 @@ export function QrModal({
                       {scanningScreen ? t.qrModal.scanningScreen : t.qrModal.scanScreenButton}
                     </span>
                   </button>
+                  )}
 
                   <div
                     onDragOver={(e) => {
@@ -443,6 +445,7 @@ export function QrModal({
                       ref={fileInputRef}
                       type="file"
                       accept="image/*"
+                      capture={isAndroidEnv() ? 'environment' : undefined}
                       onChange={handleFileChange}
                       className="sr-only"
                       tabIndex={-1}

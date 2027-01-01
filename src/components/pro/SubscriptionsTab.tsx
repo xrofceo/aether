@@ -6,7 +6,7 @@ import { useAether } from '../../state/AetherContext';
 import { useFeatures } from '../../state/FeaturesContext';
 import { useI18n } from '../../i18n';
 import { parseQrPayload, scanQrFromScreen } from '../../lib/qrScreenScan';
-import { isTauriEnv, type SubscriptionUserInfoDto } from '../../lib/windowBridge';
+import { androidCall, isAndroidEnv, isTauriEnv, type SubscriptionUserInfoDto } from '../../lib/windowBridge';
 import { AETHER_EASE_VELVET } from '../../motion/presets';
 
 const SUB_ALERTS_KEY = 'aether.subAlerts.v1';
@@ -129,9 +129,9 @@ export function SubscriptionsTab() {
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Send native Windows notification at most once per 24h per group inside Tauri.
+  // Send native OS notification at most once per 24h per group.
   useEffect(() => {
-    if (!isTauriEnv()) return;
+    if (!isTauriEnv() && !isAndroidEnv()) return;
     const now = Date.now();
     const sentMap = loadAlertTimestamps();
     let updated = false;
@@ -145,13 +145,15 @@ export function SubscriptionsTab() {
 
       sentMap[key] = now;
       updated = true;
-      const title = isRu
-        ? `Aether · ${group.name}`
-        : `Aether · ${group.name}`;
-      void invoke('show_windows_notification', {
-        title,
-        body: alert.body,
-      }).catch(() => {});
+      const title = `Aether · ${group.name}`;
+      if (isAndroidEnv()) {
+        void androidCall('showNotification', { title, body: alert.body }).catch(() => {});
+      } else {
+        void invoke('show_windows_notification', {
+          title,
+          body: alert.body,
+        }).catch(() => {});
+      }
     }
 
     if (updated) saveAlertTimestamps(sentMap);

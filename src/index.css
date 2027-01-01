@@ -134,6 +134,14 @@
   user-select: text;
 }
 
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 .drag-region,
 [data-tauri-drag-region] {
   -webkit-app-region: drag;

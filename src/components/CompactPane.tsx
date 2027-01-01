@@ -1,13 +1,18 @@
 import { useCallback, useRef, type PointerEvent } from 'react';
 import { RibbonCanvas } from '../shaders';
+import { androidHaptic, isAndroidEnv } from '../lib/windowBridge';
 import { useAether } from '../state/AetherContext';
 import { ConnectOrb } from './ConnectOrb';
 import { NodeSelectorPill } from './NodeSelectorPill';
 
-export function CompactPane() {
+export interface CompactPaneProps {
+  onSelectNodePill?: () => void;
+}
+
+export function CompactPane({ onSelectNodePill }: CompactPaneProps = {}) {
   const { status, normalizedTrafficIntensity, pulseTrigger } = useAether();
-  // Keep pointer coords in a ref so moving the cursor causes ZERO React re-renders!
   const pointerRef = useRef({ x: 0.5, y: 0.5 });
+  const android = isAndroidEnv();
 
   const handlePointerMove = useCallback((e: PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -28,7 +33,12 @@ export function CompactPane() {
       aria-label="Aether connection control"
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
-      className="relative flex h-full w-[380px] shrink-0 flex-col overflow-hidden bg-[var(--bg-canvas)]"
+      onPointerDown={() => {
+        if (android) androidHaptic();
+      }}
+      className={`relative flex h-full shrink-0 flex-col overflow-hidden bg-[var(--bg-canvas)] ${
+        android ? 'w-full' : 'w-[380px]'
+      }`}
     >
       <RibbonCanvas
         state={connectionState}
@@ -39,10 +49,14 @@ export function CompactPane() {
       />
 
       <div className="relative z-10 flex h-full w-full flex-col justify-end">
-        <div className="mb-[18px] flex w-full items-center justify-center">
+        <div
+          className={`flex w-full items-center justify-center ${
+            android ? 'mb-8' : 'mb-[18px]'
+          }`}
+        >
           <ConnectOrb />
         </div>
-        <NodeSelectorPill />
+        <NodeSelectorPill onSelectOverride={onSelectNodePill} />
       </div>
     </section>
   );

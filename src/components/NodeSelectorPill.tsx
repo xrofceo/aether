@@ -1,7 +1,12 @@
 import { ChevronDown, Zap } from 'lucide-react';
+import { androidHaptic } from '../lib/windowBridge';
 import { getLatencyDotColor, useAether } from '../state/AetherContext';
 
-export function NodeSelectorPill() {
+export interface NodeSelectorPillProps {
+  onSelectOverride?: () => void;
+}
+
+export function NodeSelectorPill({ onSelectOverride }: NodeSelectorPillProps = {}) {
   const {
     activeProfile,
     status,
@@ -32,6 +37,11 @@ export function NodeSelectorPill() {
       : 'Import';
 
   const handleClick = () => {
+    androidHaptic();
+    if (onSelectOverride) {
+      onSelectOverride();
+      return;
+    }
     if (!activeProfile) {
       setActiveTab('nodes');
       if (windowMode === 'compact') {

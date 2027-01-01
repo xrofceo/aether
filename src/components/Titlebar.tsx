@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { closeNativeWindow, minimizeNativeWindow } from '../lib/windowBridge';
+import { closeNativeWindow, isAndroidEnv, minimizeNativeWindow } from '../lib/windowBridge';
 import { AETHER_EASE_VELVET } from '../motion/presets';
 import { useAether } from '../state/AetherContext';
 
@@ -10,17 +10,19 @@ export interface TitlebarProps {
 export function Titlebar({ className = 'relative' }: TitlebarProps) {
   const { windowMode, setWindowMode, toggleWindowMode, actionNotice } = useAether();
   const isPro = windowMode === 'pro';
+  const android = isAndroidEnv();
 
   return (
     <header
-      data-tauri-drag-region
-      className={`drag-region flex h-[38px] w-full shrink-0 items-center justify-between border-b transition-colors duration-300 ${
-        isPro ? 'border-[var(--border-hairline)]' : 'border-transparent'
+      data-tauri-drag-region={!android ? true : undefined}
+      style={android ? { paddingTop: 'env(safe-area-inset-top)' } : undefined}
+      className={`${android ? '' : 'drag-region'} flex min-h-[38px] w-full shrink-0 items-center justify-between border-b transition-colors duration-300 ${
+        isPro && !android ? 'border-[var(--border-hairline)]' : 'border-transparent'
       } ${className}`}
     >
       <div
-        data-tauri-drag-region
-        className="pointer-events-none select-none pl-5 text-[14px] font-medium leading-none tracking-[-0.02em] text-[var(--text-primary)]"
+        data-tauri-drag-region={!android ? true : undefined}
+        className="pointer-events-none select-none py-2.5 pl-5 text-[14px] font-medium leading-none tracking-[-0.02em] text-[var(--text-primary)]"
       >
         aether
       </div>
@@ -28,9 +30,10 @@ export function Titlebar({ className = 'relative' }: TitlebarProps) {
       <div
         aria-live="polite"
         className="pointer-events-none absolute inset-x-0 flex items-center justify-center"
+        style={android ? { paddingTop: 'env(safe-area-inset-top)' } : undefined}
       >
         <AnimatePresence mode="wait">
-          {!isPro && actionNotice ? (
+          {(!isPro || android) && actionNotice ? (
             <motion.span
               key={actionNotice}
               initial={{ opacity: 0, y: 2, filter: 'blur(2px)' }}
@@ -45,6 +48,7 @@ export function Titlebar({ className = 'relative' }: TitlebarProps) {
         </AnimatePresence>
       </div>
 
+      {!android ? (
       <div className="no-drag relative z-10 flex items-center gap-0.5 pr-3">
         <button
           type="button"
@@ -113,6 +117,7 @@ export function Titlebar({ className = 'relative' }: TitlebarProps) {
           </svg>
         </button>
       </div>
+      ) : null}
     </header>
   );
 }

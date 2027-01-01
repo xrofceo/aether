@@ -5,8 +5,119 @@ import type { SidecarStatusPayload } from '../api/coreAdapter';
 
 export type WindowMode = 'compact' | 'pro' | 'mini';
 
+interface AndroidBridgeNative {
+  call(reqId: string, method: string, argsJson: string): void;
+  haptic?: () => void;
+}
+
+declare global {
+  interface Window {
+    AndroidBridge?: AndroidBridgeNative;
+    __aetherAndroidResolve?: (reqId: string | number, ok: boolean, payloadJson: string) => void;
+    __aetherAndroidEvent?: (eventName: string, payloadJson: string) => void;
+  }
+}
+
+interface PendingAndroidCall {
+  resolve: (value: unknown) => void;
+  reject: (reason?: unknown) => void;
+  timer: number;
+}
+
+const pendingAndroidCalls = new Map<string, PendingAndroidCall>();
+let androidReqSeq = 0;
+
+function parseAndroidPayload(payloadJson: string): unknown {
+  if (!payloadJson) return undefined;
+  try {
+    return JSON.parse(payloadJson) as unknown;
+  } catch {
+    return payloadJson;
+  }
+}
+
+function ensureAndroidResolveHook(): void {
+  if (typeof window === 'undefined') return;
+  if (window.__aetherAndroidResolve) return;
+  window.__aetherAndroidResolve = (reqId, ok, payloadJson) => {
+    const key = String(reqId);
+    const pending = pendingAndroidCalls.get(key);
+    if (!pending) return;
+    pendingAndroidCalls.delete(key);
+    window.clearTimeout(pending.timer);
+    const parsed = parseAndroidPayload(payloadJson);
+    if (ok) {
+      pending.resolve(parsed);
+    } else {
+      const msg =
+        typeof parsed === 'string'
+          ? parsed
+          : parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error?: unknown }).error === 'string'
+            ? (parsed as { error: string }).error
+            : parsed && typeof parsed === 'object' && 'message' in parsed && typeof (parsed as { message?: unknown }).message === 'string'
+              ? (parsed as { message: string }).message
+              : 'Android bridge call failed';
+      pending.reject(new Error(msg));
+    }
+  };
+}
+
 export function isTauriEnv(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export function isAndroidEnv(): boolean {
+  return typeof window !== 'undefined' && 'AndroidBridge' in window;
+}
+
+export function androidCall<T>(method: string, args?: unknown, timeoutMs = 45_000): Promise<T> {
+  if (!isAndroidEnv() || !window.AndroidBridge) {
+    return Promise.reject(new Error(`AndroidBridge unavailable for ${method}`));
+  }
+  ensureAndroidResolveHook();
+  const reqId = String(++androidReqSeq);
+  let argsJson = '{}';
+  try {
+    argsJson = JSON.stringify(args ?? {});
+  } catch (err) {
+    return Promise.reject(err);
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      pendingAndroidCalls.delete(reqId);
+      reject(new Error(`Android bridge call timed out: ${method}`));
+    }, timeoutMs);
+
+    pendingAndroidCalls.set(reqId, {
+      resolve: resolve as (value: unknown) => void,
+      reject,
+      timer,
+    });
+
+    try {
+      window.AndroidBridge!.call(reqId, method, argsJson);
+    } catch (err) {
+      pendingAndroidCalls.delete(reqId);
+      window.clearTimeout(timer);
+      reject(err);
+    }
+  });
+}
+
+export function androidHaptic(): void {
+  if (!isAndroidEnv()) return;
+  try {
+    if (typeof window.AndroidBridge?.haptic === 'function') {
+      window.AndroidBridge.haptic();
+      return;
+    }
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(10);
+    }
+  } catch {
+    // Ignore haptic errors on unsupported devices
+  }
 }
 
 export async function setNativeWindowMode(mode: WindowMode): Promise<void> {

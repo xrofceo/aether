@@ -7,7 +7,7 @@ import { getLatencyDotColor, useAether } from '../../state/AetherContext';
 import { useFeatures } from '../../state/FeaturesContext';
 import { useTheme } from '../../state/ThemeContext';
 import { useI18n } from '../../i18n';
-import { isTauriEnv } from '../../lib/windowBridge';
+import { androidCall, isAndroidEnv, isTauriEnv } from '../../lib/windowBridge';
 import type { Profile } from '../../api/coreAdapter';
 import { PingSparkline, computeJitterAndLoss } from './PingSparkline';
 import {
@@ -322,7 +322,7 @@ export function NodesTab({ onOpenImport }: NodesTabProps) {
   const { t, locale } = useI18n();
   const isRu = locale === 'ru';
   const prefersReducedMotion = Boolean(useReducedMotion());
-  const nativeMode = isTauriEnv();
+  const nativeMode = isTauriEnv() || isAndroidEnv();
   const isCompactDensity = themeSettings.rowDensity === 'compact';
   const api = useMemo(() => getCoreAdapter(), []);
 
@@ -453,10 +453,14 @@ export function NodesTab({ onOpenImport }: NodesTabProps) {
             await sleep(TUNNEL_SETTLE_MS);
             if (cancelBenchmarkRef.current || !mountedRef.current) break;
 
-            const probe = await invoke<ProxyThroughputDto>('probe_proxy_throughput', {
-              port: null,
-              bytes: THROUGHPUT_BYTES,
-            });
+            const probe = isAndroidEnv()
+              ? await androidCall<ProxyThroughputDto>('probeProxyThroughput', {
+                  bytes: THROUGHPUT_BYTES,
+                })
+              : await invoke<ProxyThroughputDto>('probe_proxy_throughput', {
+                  port: null,
+                  bytes: THROUGHPUT_BYTES,
+                });
 
             if (probe.error || probe.downloadMbps <= 0) {
               setThroughputMap((prev) => ({

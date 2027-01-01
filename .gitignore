@@ -13,6 +13,15 @@ src-tauri/target/
 src-tauri/gen/
 native/target/
 
+# Android build & prebuilt AAR
+android/app/libs/*.aar
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/assets/www/
+android/local.properties
+*.apk
+
 # Sidecar runtime binaries (downloaded/bundled separately)
 src-tauri/binaries/*.exe
 src-tauri/binaries/*.dll

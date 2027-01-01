@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { motion } from 'framer-motion';
-import { isTauriEnv } from '../lib/windowBridge';
+import { isAndroidEnv, isTauriEnv } from '../lib/windowBridge';
 import { AETHER_EASE_VELVET } from '../motion/presets';
 import { useAether } from '../state/AetherContext';
 
@@ -10,6 +10,14 @@ export interface BrowserPreviewFrameProps {
 
 export function BrowserPreviewFrame({ children }: BrowserPreviewFrameProps) {
   const { windowMode } = useAether();
+
+  if (isAndroidEnv()) {
+    return (
+      <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
+        {children}
+      </div>
+    );
+  }
 
   if (isTauriEnv()) {
     return (
