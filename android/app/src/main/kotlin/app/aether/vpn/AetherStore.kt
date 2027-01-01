@@ -522,6 +522,34 @@ class AetherStore(context: Context) {
         out
     }
 
+    fun getAppRouting(): JSONObject = synchronized(lock) {
+        val existing = root.optJSONObject("appRouting")
+        if (existing != null) {
+            return JSONObject(existing.toString())
+        }
+        JSONObject()
+            .put("mode", "bypass")
+            .put("packages", JSONArray())
+            .put("hideSystem", true)
+    }
+
+    fun setAppRouting(mode: String, packages: List<String>, hideSystem: Boolean): JSONObject =
+        synchronized(lock) {
+            val safeMode = when (mode.lowercase()) {
+                "proxy", "bypass", "all" -> mode.lowercase()
+                else -> "bypass"
+            }
+            val arr = JSONArray()
+            packages.map { it.trim() }.filter { it.isNotEmpty() }.distinct().forEach { arr.put(it) }
+            val obj = JSONObject()
+                .put("mode", safeMode)
+                .put("packages", arr)
+                .put("hideSystem", hideSystem)
+            root.put("appRouting", obj)
+            saveLocked()
+            JSONObject(obj.toString())
+        }
+
     fun clearLogs() = synchronized(lock) {
         root.put("logs", JSONArray())
         saveLocked()

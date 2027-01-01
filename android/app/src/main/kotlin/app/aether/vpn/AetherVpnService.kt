@@ -143,7 +143,33 @@ class AetherVpnService : VpnService() {
                 .addDnsServer("1.1.1.1")
                 .addDnsServer("8.8.8.8")
 
-            runCatching { builder.addDisallowedApplication(packageName) }
+            // Per-app split tunneling configured by user (Incy-style bypass / proxy-only).
+            val appRouting = runCatching { AetherStore(this).getAppRouting() }.getOrNull()
+            val routingMode = appRouting?.optString("mode", "bypass") ?: "bypass"
+            val pkgArray = appRouting?.optJSONArray("packages")
+            val selectedPackages = mutableListOf<String>()
+            if (pkgArray != null) {
+                for (i in 0 until pkgArray.length()) {
+                    val pkg = pkgArray.optString(i).trim()
+                    if (pkg.isNotEmpty() && pkg != packageName) {
+                        selectedPackages.add(pkg)
+                    }
+                }
+            }
+
+            if (routingMode == "proxy" && selectedPackages.isNotEmpty()) {
+                for (pkg in selectedPackages) {
+                    runCatching { builder.addAllowedApplication(pkg) }
+                }
+            } else {
+                // Always exclude self to prevent routing loops.
+                runCatching { builder.addDisallowedApplication(packageName) }
+                if (routingMode == "bypass") {
+                    for (pkg in selectedPackages) {
+                        runCatching { builder.addDisallowedApplication(pkg) }
+                    }
+                }
+            }
 
             val pfd = builder.establish()
                 ?: throw IllegalStateException("Failed to establish VPN TUN interface")

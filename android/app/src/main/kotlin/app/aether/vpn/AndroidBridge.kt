@@ -6,6 +6,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
+import android.util.Base64
+import java.io.ByteArrayOutputStream
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -304,6 +310,24 @@ class AndroidBridge(
                 cm?.primaryClip?.getItemAt(0)?.coerceToText(activity)?.toString().orEmpty()
             }
 
+            "listInstalledApps" -> listInstalledAppsJson()
+
+            "getAppRouting" -> store.getAppRouting()
+
+            "setAppRouting" -> {
+                val mode = args.optString("mode", "bypass")
+                val hideSystem = args.optBoolean("hideSystem", true)
+                val pkgs = mutableListOf<String>()
+                val arr = args.optJSONArray("packages")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val pkg = arr.optString(i).trim()
+                        if (pkg.isNotEmpty()) pkgs.add(pkg)
+                    }
+                }
+                store.setAppRouting(mode, pkgs, hideSystem)
+            }
+
             else -> throw IllegalArgumentException("Unknown bridge method: $method")
         }
     }
@@ -488,6 +512,48 @@ class AndroidBridge(
                     .put("allowLan", false),
             )
             .put("liveStats", buildLiveStatsJson())
+    }
+
+    private fun listInstalledAppsJson(): JSONArray {
+        val pm = activity.packageManager
+        val selfPkg = activity.packageName
+        val apps = pm.getInstalledApplications(0)
+        val entries = mutableListOf<Triple<String, Boolean, JSONObject>>()
+
+        for (info in apps) {
+            val pkg = info.packageName ?: continue
+            if (pkg == selfPkg) continue
+            val isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+            val label = runCatching { pm.getApplicationLabel(info).toString().trim() }
+                .getOrDefault(pkg)
+                .ifEmpty { pkg }
+            val iconDataUrl = runCatching { drawableToDataUrl(pm.getApplicationIcon(info)) }.getOrNull()
+            val obj = JSONObject()
+                .put("packageName", pkg)
+                .put("name", label)
+                .put("isSystem", isSystem)
+                .put("icon", iconDataUrl ?: JSONObject.NULL)
+            entries.add(Triple(label.lowercase(), isSystem, obj))
+        }
+
+        entries.sortWith(compareBy<Triple<String, Boolean, JSONObject>> { it.second }.thenBy { it.first })
+        val out = JSONArray()
+        for ((_, _, obj) in entries) out.put(obj)
+        return out
+    }
+
+    private fun drawableToDataUrl(drawable: Drawable): String {
+        val size = 56
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, size, size)
+        drawable.draw(canvas)
+        val baos = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 85, baos)
+        bitmap.recycle()
+        val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+        return "data:image/png;base64,$b64"
     }
 
     private fun showSimpleNotification(title: String, body: String) {

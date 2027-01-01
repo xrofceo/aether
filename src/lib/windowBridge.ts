@@ -312,6 +312,9 @@ export async function listRunningApps(): Promise<RunningAppDto[]> {
 }
 
 export async function checkIpDiagnostics(): Promise<IpDiagnosticsDto> {
+  if (isAndroidEnv()) {
+    return androidCall<IpDiagnosticsDto>('checkIpDiagnostics');
+  }
   if (!isTauriEnv()) {
     return {
       directIp: '91.234.62.210',
@@ -328,6 +331,9 @@ export async function checkIpDiagnostics(): Promise<IpDiagnosticsDto> {
 }
 
 export async function runQuickSpeedtest(): Promise<SpeedtestResultDto> {
+  if (isAndroidEnv()) {
+    return androidCall<SpeedtestResultDto>('runQuickSpeedtest');
+  }
   if (!isTauriEnv()) {
     await new Promise((r) => setTimeout(r, 800));
     return {
@@ -343,6 +349,13 @@ export async function runQuickSpeedtest(): Promise<SpeedtestResultDto> {
 export async function fetchSubscriptionInfo(
   url: string,
 ): Promise<SubscriptionUserInfoDto | null> {
+  if (isAndroidEnv()) {
+    try {
+      return await androidCall<SubscriptionUserInfoDto | null>('fetchSubscriptionInfo', { url });
+    } catch {
+      return null;
+    }
+  }
   if (!isTauriEnv()) {
     return {
       uploadBytes: 12_400_000_000,

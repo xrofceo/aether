@@ -6,8 +6,9 @@ import { useFeatures } from '../../state/FeaturesContext';
 import { useI18n } from '../../i18n';
 import { matchRouteQuery } from '../../lib/routeMatcher';
 import { encodeShareBundle } from '../../lib/shareBundle';
-import { listRunningApps, type RunningAppDto } from '../../lib/windowBridge';
+import { isAndroidEnv, listRunningApps, type RunningAppDto } from '../../lib/windowBridge';
 import { AETHER_EASE_VELVET, TAB_HAIRLINE_TRANSITION } from '../../motion/presets';
+import { AndroidAppSplitPanel } from './AndroidAppSplitPanel';
 import { LiveTrafficFlow } from './LiveTrafficFlow';
 import { HairlineToggle } from './SettingsTab';
 
@@ -923,6 +924,9 @@ export function RoutingTab() {
       )}
 
       {subView === 'apps' && (
+        isAndroidEnv() ? (
+          <AndroidAppSplitPanel />
+        ) : (
         <div className="flex flex-col flex-1">
           {loadingApps ? (
             <div className="py-12 text-center text-[12px] text-[var(--text-muted)]">
@@ -971,6 +975,7 @@ export function RoutingTab() {
             </div>
           )}
         </div>
+        )
       )}
 
       {subView === 'connections' && (
