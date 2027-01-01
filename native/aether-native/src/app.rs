@@ -2033,17 +2033,6 @@ impl AetherApp {
                             with_alpha(pal.surface_hover, (hov * 185.0).round() as u8),
                         );
                     }
-                    // Soft cursor-following spotlight sheen on hover
-                    if hov > 0.02 {
-                        if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
-                            let sx = pos.x.clamp(row_rect.left() + 20.0, row_rect.right() - 20.0);
-                            painter.circle_filled(
-                                Pos2::new(sx, row_rect.center().y),
-                                48.0,
-                                with_alpha(accent, (hov * 14.0).round() as u8),
-                            );
-                        }
-                    }
 
                     // 5px latency dot
                     painter.circle_filled(
