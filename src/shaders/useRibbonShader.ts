@@ -84,8 +84,8 @@ const DEFAULT_TARGETS: Required<
   transparent: false,
 };
 
-const U_SEGS = 112;
-const V_SEGS = 22;
+const U_SEGS = 96;
+const V_SEGS = 18;
 const PART_COUNT = 3;
 const PULSE_DURATION_SEC = 1.15;
 
@@ -373,10 +373,12 @@ export function useRibbonShader(
 
     const gl = canvas.getContext('webgl2', {
       alpha: true,
-      antialias: true,
+      antialias: false,
       depth: true,
       stencil: false,
-      powerPreference: 'high-performance',
+      // Critical on Intel + NVIDIA hybrid laptops: render on the display iGPU
+      // instead of copying transparent frames from dGPU over PCIe every frame!
+      powerPreference: 'low-power',
       preserveDrawingBuffer: false,
     });
 
@@ -497,7 +499,7 @@ export function useRibbonShader(
     setIsFallback(false);
 
     const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
       const width = Math.max(1, Math.floor(canvas.clientWidth * dpr));
       const height = Math.max(1, Math.floor(canvas.clientHeight * dpr));
       if (canvas.width !== width || canvas.height !== height) {
