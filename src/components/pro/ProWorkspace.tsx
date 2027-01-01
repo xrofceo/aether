@@ -168,9 +168,12 @@ export function ProWorkspace() {
       }`}
     >
       {/* Top Tab Bar */}
-      <div className={`h-[46px] shrink-0 flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] ${
-        android ? 'px-4' : 'px-6 gap-3 h-[48px]'
+      <div className={`shrink-0 border-b border-[var(--border-hairline)] ${
+        android ? 'h-[46px] px-4' : 'h-[48px] px-6 min-[1180px]:px-10'
       }`}>
+        <div className={`mx-auto flex h-full w-full items-center justify-between gap-2 ${
+          android ? '' : 'max-w-[920px] gap-3'
+        }`}>
         <div
           role="tablist"
           aria-label="Pro workspace sections"
@@ -240,12 +243,14 @@ export function ProWorkspace() {
             </button>
           )}
         </div>
+        </div>
       </div>
 
       {/* Tab Viewport */}
       <div className={`flex-1 min-h-0 overflow-y-auto aether-scroll relative ${
-        android ? 'px-4 py-2.5' : 'px-6 py-3'
+        android ? 'px-4 py-2.5' : 'px-6 py-3 min-[1180px]:px-10 min-[1180px]:py-5'
       }`}>
+        <div className={android ? 'min-h-full flex flex-col w-full' : 'min-h-full flex flex-col w-full max-w-[920px] mx-auto'}>
         <AnimatePresence mode="wait">
           <motion.div
             key={activeTab}
@@ -268,12 +273,14 @@ export function ProWorkspace() {
             {activeTab === 'settings' && <SettingsTab />}
           </motion.div>
         </AnimatePresence>
+        </div>
       </div>
 
       {/* Bottom Telemetry Footer */}
-      <footer className={`h-[40px] shrink-0 flex items-center justify-between text-[11px] tabular-nums relative ${
-        android ? 'px-4 border-t border-[var(--border-hairline)]/60' : 'h-[44px] px-8 text-[11.5px]'
+      <footer className={`shrink-0 flex items-center text-[11px] tabular-nums relative ${
+        android ? 'h-[40px] px-4 border-t border-[var(--border-hairline)]/60' : 'h-[44px] px-6 min-[1180px]:px-10 text-[11.5px]'
       }`}>
+        <div className={`mx-auto flex w-full items-center justify-between ${android ? '' : 'max-w-[920px]'}`}>
         <div
           aria-live="polite"
           className="text-[11px] text-[var(--text-muted)] tracking-[0.005em] min-w-0 truncate flex items-center gap-3"
@@ -340,6 +347,7 @@ export function ProWorkspace() {
           >
             {modeLabel}
           </button>
+        </div>
         </div>
       </footer>
 

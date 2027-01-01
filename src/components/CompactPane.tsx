@@ -3,13 +3,18 @@ import { RibbonCanvas } from '../shaders';
 import { androidHaptic, isAndroidEnv } from '../lib/windowBridge';
 import { useAether } from '../state/AetherContext';
 import { ConnectOrb } from './ConnectOrb';
+import { ConnectedAppsFlowOverlay } from './ConnectedAppsFlowOverlay';
 import { NodeSelectorPill } from './NodeSelectorPill';
 
 export interface CompactPaneProps {
   onSelectNodePill?: () => void;
+  onOpenFlow?: () => void;
 }
 
-export function CompactPane({ onSelectNodePill }: CompactPaneProps = {}) {
+export function CompactPane({
+  onSelectNodePill,
+  onOpenFlow,
+}: CompactPaneProps = {}) {
   const { status, normalizedTrafficIntensity, pulseTrigger } = useAether();
   const pointerRef = useRef({ x: 0.5, y: 0.5 });
   const android = isAndroidEnv();
@@ -37,7 +42,7 @@ export function CompactPane({ onSelectNodePill }: CompactPaneProps = {}) {
         if (android) androidHaptic();
       }}
       className={`relative flex h-full shrink-0 flex-col overflow-hidden bg-[var(--bg-canvas)] ${
-        android ? 'w-full' : 'w-[380px]'
+        android ? 'w-full' : 'w-[380px] min-[1180px]:w-[clamp(380px,31vw,468px)]'
       }`}
     >
       <RibbonCanvas
@@ -48,10 +53,12 @@ export function CompactPane({ onSelectNodePill }: CompactPaneProps = {}) {
         className="pointer-events-none absolute inset-0 z-0 h-full w-full"
       />
 
+      <ConnectedAppsFlowOverlay onOpenFlow={onOpenFlow} />
+
       <div className="relative z-10 flex h-full w-full flex-col justify-end">
         <div
           className={`flex w-full items-center justify-center ${
-            android ? 'mb-8' : 'mb-[18px]'
+            android ? 'mb-8' : 'mb-[18px] min-[760px]:mb-[36px]'
           }`}
         >
           <ConnectOrb />

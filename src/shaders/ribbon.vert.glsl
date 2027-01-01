@@ -306,8 +306,15 @@ void main() {
   float yMetric = (pos.y - 0.08) * persp + 0.08;
 
   float aspect = uResolution.x / max(uResolution.y, 1.0);
-  float xDenom = mix(REF_ASPECT, max(aspect, REF_ASPECT), 0.35);
-  vec2 clip = vec2(xMetric / xDenom, yMetric);
+  // Isotropic aspect-locked projection: preserves exact 3D circular/knot proportions
+  // on tall fullscreen panes (380x1080, phones) and wide panes without vertical stretching.
+  float isoScale = min(1.0, aspect / REF_ASPECT);
+  float focusY = 0.28;
+  float tallShift = clamp((REF_ASPECT - aspect) * 0.45, 0.0, 0.14);
+  vec2 clip = vec2(
+    xMetric * isoScale / max(aspect, 0.001),
+    (yMetric - focusY) * isoScale + (focusY - tallShift)
+  );
 
   vClipUV = clip;
   gl_Position = vec4(clip, clamp(-pos.z * 0.45, -0.95, 0.95), 1.0);
