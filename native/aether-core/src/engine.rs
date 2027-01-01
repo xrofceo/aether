@@ -426,43 +426,31 @@ impl AetherEngine {
                         .get("restart_needed")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
+                    let mut restarted = false;
+                    let mut restart_err: Option<String> = None;
                     if restart_needed {
                         if let Ok(status) = client.get_status().await {
                             if status.state == "running" {
                                 if let Some(running) = status.profile {
-                                    let _ = client.connect_profile(running.id, true, 30).await;
+                                    match reload_running_profile(&client, running.id).await {
+                                        Ok(()) => restarted = true,
+                                        Err(e) => restart_err = Some(e),
+                                    }
                                 }
                             }
                         }
-                    } else if let Ok(conns) = client.list_connections().await {
-                        // Force-close existing sockets matching any newly blocked/routed token
-                        // so rule changes (e.g. Block AyuGram) take effect immediately.
-                        let norm_lines = |txt: &str| -> Vec<String> {
-                            txt.lines()
-                                .map(|l| l.trim().to_ascii_lowercase())
-                                .filter(|l| !l.is_empty())
-                                .collect()
-                        };
-                        let blocked_tokens = norm_lines(&block_for_close);
-                        let ids: Vec<String> = conns
-                            .connections
-                            .into_iter()
-                            .filter(|c| {
-                                let proc_tok = format!("processname:{}", c.process.trim().to_ascii_lowercase());
-                                let proc_alt = format!("process:{}", c.process.trim().to_ascii_lowercase());
-                                let dom_tok = format!("domain:{}", c.domain.trim().to_ascii_lowercase());
-                                (!c.process.trim().is_empty()
-                                    && (blocked_tokens.contains(&proc_tok) || blocked_tokens.contains(&proc_alt)))
-                                    || (!c.domain.trim().is_empty() && blocked_tokens.contains(&dom_tok))
-                            })
-                            .map(|c| c.id)
-                            .collect();
-                        if !ids.is_empty() {
-                            let _ = client.close_connections(Some(&ids), false).await;
-                        }
                     }
+                    // Always force-close existing sockets matching blocked tokens so
+                    // newly blocked processes/domains drop immediately.
+                    close_matching_blocked_connections(&client, &block_for_close).await;
                     refresh_routes_async(&inner, &client).await;
-                    set_notice(&inner, "Routing profile updated.");
+                    if let Some(err) = restart_err {
+                        set_notice(&inner, format!("Route saved, reload failed: {err}"));
+                    } else if restarted {
+                        set_notice(&inner, "Routing profile updated & reloaded.");
+                    } else {
+                        set_notice(&inner, "Routing profile updated.");
+                    }
                 }
                 Err(err) => {
                     set_notice(&inner, format!("Failed to update routing profile: {err}"));
@@ -971,37 +959,12 @@ impl AetherEngine {
                         if let Ok(status) = client.get_status().await {
                             if status.state == "running" {
                                 if let Some(running) = status.profile {
-                                    let _ = client.connect_profile(running.id, true, 30).await;
+                                    let _ = reload_running_profile(&client, running.id).await;
                                 }
                             }
                         }
-                    } else if let Ok(conns) = client.list_connections().await {
-                        // Force-close existing sockets matching any newly blocked/routed token
-                        // so rule changes (e.g. Block AyuGram) take effect immediately.
-                        let norm_lines = |txt: &str| -> Vec<String> {
-                            txt.lines()
-                                .map(|l| l.trim().to_ascii_lowercase())
-                                .filter(|l| !l.is_empty())
-                                .collect()
-                        };
-                        let blocked_tokens = norm_lines(&block_for_close);
-                        let ids: Vec<String> = conns
-                            .connections
-                            .into_iter()
-                            .filter(|c| {
-                                let proc_tok = format!("processname:{}", c.process.trim().to_ascii_lowercase());
-                                let proc_alt = format!("process:{}", c.process.trim().to_ascii_lowercase());
-                                let dom_tok = format!("domain:{}", c.domain.trim().to_ascii_lowercase());
-                                (!c.process.trim().is_empty()
-                                    && (blocked_tokens.contains(&proc_tok) || blocked_tokens.contains(&proc_alt)))
-                                    || (!c.domain.trim().is_empty() && blocked_tokens.contains(&dom_tok))
-                            })
-                            .map(|c| c.id)
-                            .collect();
-                        if !ids.is_empty() {
-                            let _ = client.close_connections(Some(&ids), false).await;
-                        }
                     }
+                    close_matching_blocked_connections(&client, &block_for_close).await;
                     refresh_routes_async(&inner, &client).await;
                     set_notice(
                         &inner,
@@ -1797,6 +1760,52 @@ fn unix_secs_to_hms(ts: i64) -> String {
 
 fn format_log_line(line: &LogLine) -> String {
     format!("{} {}", unix_secs_to_hms(line.time), line.text.trim())
+}
+
+async fn reload_running_profile(client: &CoreClient, profile_id: i64) -> Result<(), String> {
+    if client
+        .connect_profile_with_options(profile_id, true, true, 30)
+        .await
+        .is_ok()
+    {
+        return Ok(());
+    }
+    let _ = client.disconnect(true, 30).await;
+    client
+        .connect_profile(profile_id, true, 30)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+async fn close_matching_blocked_connections(client: &CoreClient, block_text: &str) {
+    let blocked_tokens: Vec<String> = block_text
+        .lines()
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if blocked_tokens.is_empty() {
+        return;
+    }
+    if let Ok(conns) = client.list_connections().await {
+        let ids: Vec<String> = conns
+            .connections
+            .into_iter()
+            .filter(|c| {
+                let proc_lc = c.process.trim().to_ascii_lowercase();
+                let proc_tok = format!("processname:{proc_lc}");
+                let proc_alt = format!("process:{proc_lc}");
+                let dom_tok = format!("domain:{}", c.domain.trim().to_ascii_lowercase());
+                (!proc_lc.is_empty()
+                    && (blocked_tokens.contains(&proc_tok) || blocked_tokens.contains(&proc_alt)))
+                    || (!c.domain.trim().is_empty() && blocked_tokens.contains(&dom_tok))
+            })
+            .map(|c| c.id)
+            .collect();
+        if !ids.is_empty() {
+            let _ = client.close_connections(Some(&ids), false).await;
+        }
+    }
 }
 
 fn normalize_rule_lines(input: &str) -> String {

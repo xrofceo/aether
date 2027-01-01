@@ -1571,7 +1571,14 @@ pub async fn core_update_route_simple(
         if let Ok(status) = client.get_status().await {
             if status.state == "running" {
                 if let Some(running) = status.profile {
-                    let _ = client.connect_profile(running.id, true, 30).await;
+                    if client
+                        .connect_profile_with_options(running.id, true, true, 30)
+                        .await
+                        .is_err()
+                    {
+                        let _ = client.disconnect(true, 30).await;
+                        let _ = client.connect_profile(running.id, true, 30).await;
+                    }
                 }
             }
         }

@@ -376,7 +376,21 @@ impl CoreClient {
         wait: bool,
         timeout: u64,
     ) -> Result<Status, CoreError> {
-        let body = json!({ "profile": profile_id, "wait": wait, "timeout": timeout });
+        self.connect_profile_with_options(profile_id, false, wait, timeout)
+            .await
+    }
+
+    pub async fn connect_profile_with_options(
+        &self,
+        profile_id: i64,
+        restart: bool,
+        wait: bool,
+        timeout: u64,
+    ) -> Result<Status, CoreError> {
+        let mut body = json!({ "profile": profile_id, "wait": wait, "timeout": timeout });
+        if restart {
+            body["restart"] = json!(true);
+        }
         let val = self
             .request_json(
                 "PUT",
