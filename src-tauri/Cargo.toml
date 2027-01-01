@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "aether"
-version = "0.4.2"
+version = "0.4.3"
 description = "Aether — ultra-minimalist native Windows desktop VPN client"
 edition = "2021"
 
