@@ -102,24 +102,39 @@ function hasAllLines(existing: string, targets: string[]): boolean {
 }
 
 
+function normalizeRuleLines(raw: string): string {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return '';
+      const match = /^(?:processname|process_name|exe)\s*:\s*(.+)$/i.exec(trimmed);
+      if (match) return `process:${match[1].trim()}`;
+      return trimmed;
+    })
+    .filter(Boolean)
+    .join('\n')
+    .concat(raw.trim() ? '\n' : '');
+}
+
 const BUCKET_META: Record<
   SimpleBucket,
   { label: string; placeholder: string; hint: string }
 > = {
   direct: {
     label: 'Direct (Bypass)',
-    placeholder: 'suffix:ru\nsuffix:рф\nruleset:geoip-ru\ndomain:yandex.ru',
-    hint: 'One entry per line. Goes directly without VPN: suffix:, domain:, keyword:, regex:, ruleset:, or CIDR.',
+    placeholder: 'suffix:ru\nsuffix:рф\nprocessName:example.exe\nruleset:geoip-ru',
+    hint: 'One entry per line: suffix:, domain:, keyword:, regex:, ruleset:, processName:, process:, or CIDR.',
   },
   proxy: {
     label: 'Proxy (VPN)',
-    placeholder: 'suffix:youtube.com\nsuffix:chatgpt.com\nruleset:geosite-ru-blocked',
-    hint: 'Forces matching domains, IPs, or rule-sets through the active VPN server.',
+    placeholder: 'suffix:youtube.com\nprocessName:discord.exe\nruleset:geosite-ru-blocked',
+    hint: 'Forces matching domains, IPs, processName:app.exe, or rule-sets through the active VPN server.',
   },
   block: {
     label: 'Block',
-    placeholder: 'ruleset:geosite-category-ads-all\nsuffix:ads.example.com',
-    hint: 'Rejects matching ads, trackers, or hosts cleanly.',
+    placeholder: 'ruleset:geosite-category-ads-all\nprocessName:example.exe',
+    hint: 'Rejects matching ads, trackers, domains, or processName:app.exe cleanly.',
   },
 };
 
@@ -292,10 +307,10 @@ export function RoutingTab() {
       await updateRouteSimple(
         activeRoute.id,
         {
-          direct: nextDirect,
-          proxy: nextProxy,
-          block: nextBlock,
-          warpBypass: activeRoute.simple?.warpBypass ?? '',
+          direct: normalizeRuleLines(nextDirect),
+          proxy: normalizeRuleLines(nextProxy),
+          block: normalizeRuleLines(nextBlock),
+          warpBypass: normalizeRuleLines(activeRoute.simple?.warpBypass ?? ''),
         },
         nextDefaultOut,
       );

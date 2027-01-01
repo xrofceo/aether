@@ -515,6 +515,10 @@ pub struct AetherApp {
     route_sub_tab: usize, // 0=Simple, 1=Flow, 2=Connections
     route_check_query: String,
     route_default_proxy: bool,
+    route_edit_buf: String,
+    route_edit_loaded: (i64, usize),
+    route_edit_src: String,
+    route_dirty: bool,
     running_apps: Vec<(String, String)>,
     apps_loaded: bool,
     app_buckets: HashMap<String, usize>,
@@ -638,6 +642,10 @@ impl AetherApp {
             route_sub_tab: 0,
             route_check_query: String::new(),
             route_default_proxy: true,
+            route_edit_buf: String::new(),
+            route_edit_loaded: (-1, 99),
+            route_edit_src: String::new(),
+            route_dirty: false,
             running_apps: Vec::new(),
             apps_loaded: false,
             app_buckets: HashMap::new(),
@@ -711,6 +719,53 @@ impl AetherApp {
 
     fn push_local_notice(&mut self, msg: impl Into<String>) {
         self.local_notice = Some((msg.into(), Instant::now()));
+    }
+
+    fn apply_rule_to_active_route(&mut self, snap: &EngineSnapshot, rule_token: &str, target_bucket: usize) {
+        let Some(rt) = self
+            .selected_route_id
+            .and_then(|id| snap.routes.iter().find(|r| r.id == id))
+            .or_else(|| snap.routes.iter().find(|r| r.active))
+            .or_else(|| snap.routes.first())
+        else {
+            self.push_local_notice("No active routing profile");
+            return;
+        };
+
+        let token = rule_token.trim();
+        let token_lc = token.to_ascii_lowercase();
+        let strip = |txt: &str| -> String {
+            txt.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && l.to_ascii_lowercase() != token_lc)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let append = |mut s: String| -> String {
+            if !s.is_empty() {
+                s.push('\n');
+            }
+            s.push_str(token);
+            s.push('\n');
+            s
+        };
+
+        let mut next_proxy = strip(&rt.proxy);
+        let mut next_direct = strip(&rt.direct);
+        let mut next_block = strip(&rt.block);
+        match target_bucket {
+            1 => next_direct = append(next_direct),
+            2 => next_block = append(next_block),
+            _ => next_proxy = append(next_proxy),
+        }
+
+        self.engine.update_route_simple(
+            rt.id,
+            next_direct,
+            next_proxy,
+            next_block,
+            rt.default_outbound,
+        );
     }
 
     fn set_mini_mode(&mut self, ctx: &egui::Context, mini: bool) {
@@ -2347,14 +2402,31 @@ impl AetherApp {
                 ui.add_space(16.0);
 
                 // 2-column Bezier flow diagram inside ScrollArea
-                let mut changed_rule_out: Option<(String, usize)> = None;
+                let mut changed_rule_out: Option<(String, String, usize)> = None;
                 let bucket_meta = [
                     ("VPN", c_vpn),
                     ("Напрямую", c_dir),
                     ("Блок", c_blk),
                 ];
+                let active_rt_opt = self
+                    .selected_route_id
+                    .and_then(|id| snap.routes.iter().find(|r| r.id == id))
+                    .or_else(|| snap.routes.iter().find(|r| r.active))
+                    .or_else(|| snap.routes.first());
                 let app_buckets_ref = &self.app_buckets;
-                let classify_row = |label: &str, outbound: &str| -> usize {
+                let classify_row = |label: &str, rule_token: &str, outbound: &str| -> usize {
+                    let tok_lc = rule_token.trim().to_ascii_lowercase();
+                    if let Some(rt) = active_rt_opt {
+                        if has_rule_line(&rt.block, &tok_lc) {
+                            return 2;
+                        }
+                        if has_rule_line(&rt.direct, &tok_lc) {
+                            return 1;
+                        }
+                        if has_rule_line(&rt.proxy, &tok_lc) {
+                            return 0;
+                        }
+                    }
                     if let Some(&b) = app_buckets_ref.get(&label.to_ascii_lowercase()) {
                         return b;
                     }
@@ -2374,9 +2446,9 @@ impl AetherApp {
                         let avail_w = (ui.available_width() - 8.0).max(320.0);
                         let row_h = 48.0;
                         let gap_y = 6.0;
-                        let right_w = 178.0_f32.min(avail_w * 0.34);
-                        let mid_w = 82.0_f32.min(avail_w * 0.20).max(48.0);
-                        let left_w = (avail_w - right_w - mid_w).max(160.0);
+                        let right_w = 166.0_f32.min(avail_w * 0.31);
+                        let mid_w = 64.0_f32.min(avail_w * 0.14).max(40.0);
+                        let left_w = (avail_w - right_w - mid_w).max(220.0);
                         let left_h = (snap.connections.len() as f32) * (row_h + gap_y);
                         let right_h = 3.0 * 52.0 + 2.0 * 12.0;
                         let total_h = left_h.max(right_h + 12.0);
@@ -2431,7 +2503,12 @@ impl AetherApp {
                         // Left source rows + animated cubic Bezier streams to bucket cards
                         let flow_speed = 0.55 + self.smooth_traffic * 0.70;
                         for (i, c) in snap.connections.iter().enumerate() {
-                            let b = classify_row(&c.label, &c.outbound);
+                            let tok = if c.rule_token.trim().is_empty() {
+                                format!("domain:{}", c.label)
+                            } else {
+                                c.rule_token.clone()
+                            };
+                            let b = classify_row(&c.label, &tok, &c.outbound);
                             let col = bucket_meta[b].1;
                             let ry = canvas_rect.top() + i as f32 * (row_h + gap_y);
                             let row = Rect::from_min_size(Pos2::new(canvas_rect.left(), ry), Vec2::new(left_w, row_h));
@@ -2442,7 +2519,7 @@ impl AetherApp {
                                 Stroke::new(0.5_f32, pal.border_hairline),
                             );
                             p.circle_filled(Pos2::new(row.left() + 6.0, row.center().y), 2.8, col);
-                            let name_clip = Rect::from_min_max(Pos2::new(row.left() + 16.0, row.top()), Pos2::new(row.right() - 134.0, row.bottom()));
+                            let name_clip = Rect::from_min_max(Pos2::new(row.left() + 16.0, row.top()), Pos2::new(row.right() - 128.0, row.bottom()));
                             p.with_clip_rect(name_clip).text(
                                 Pos2::new(row.left() + 18.0, row.top() + 17.0),
                                 Align2::LEFT_CENTER,
@@ -2461,14 +2538,14 @@ impl AetherApp {
                                 Pos2::new(row.left() + 18.0, row.top() + 33.0),
                                 Align2::LEFT_CENTER,
                                 sub,
-                                FontId::monospace(9.8),
+                                FontId::monospace(9.2),
                                 pal.text_muted,
                             );
 
                             // Segmented [VPN | Прямо | Блок] pill
                             let seg_rect = Rect::from_min_max(
-                                Pos2::new(row.right() - 126.0, row.center().y - 11.0),
-                                Pos2::new(row.right() - 4.0, row.center().y + 11.0),
+                                Pos2::new(row.right() - 122.0, row.center().y - 11.0),
+                                Pos2::new(row.right() - 2.0, row.center().y + 11.0),
                             );
                             p.rect(seg_rect, CornerRadius::same(6), pal.surface_glass, Stroke::new(1.0_f32, pal.border_hairline), StrokeKind::Inside);
                             let sw = seg_rect.width() / 3.0;
@@ -2493,7 +2570,7 @@ impl AetherApp {
                                     if b == bi { bucket_meta[bi].1 } else { pal.text_muted },
                                 );
                                 if bresp.clicked() && b != bi {
-                                    changed_rule_out = Some((c.label.clone(), bi));
+                                    changed_rule_out = Some((c.label.clone(), tok.clone(), bi));
                                 }
                             }
 
@@ -2522,8 +2599,9 @@ impl AetherApp {
                             }
                         }
                     });
-                if let Some((lbl, bi)) = changed_rule_out {
+                if let Some((lbl, tok, bi)) = changed_rule_out {
                     self.app_buckets.insert(lbl.to_ascii_lowercase(), bi);
+                    self.apply_rule_to_active_route(snap, &tok, bi);
                     let target_name = bucket_meta[bi].0;
                     self.push_local_notice(format!("{lbl} → {target_name}"));
                 }
@@ -2570,6 +2648,8 @@ impl AetherApp {
                         p.text(br.center(), Align2::CENTER_CENTER, *blbl, FontId::new(9.5, FontFamily::Proportional), if cur_b == bi { pal.text_primary } else { pal.text_muted });
                         if bresp.clicked() {
                             self.app_buckets.insert(exe.clone(), bi);
+                            let tok = format!("process:{exe}");
+                            self.apply_rule_to_active_route(snap, &tok, bi);
                             self.push_local_notice(format!("{exe} → {blbl}"));
                         }
                     }
@@ -2715,11 +2795,31 @@ impl AetherApp {
 
         ui.add_space(6.0);
         let hint = match self.route_bucket {
-            1 => "Forces matching domains, IPs, or rule-sets through the active VPN server.",
-            2 => "Rejects matching ads, trackers, or hosts cleanly.",
-            _ => "One entry per line. Goes directly without VPN: suffix:, domain:, keyword:, regex:, ruleset:, or CIDR.",
+            1 => "Forces matching domains, IPs, processName:app.exe, or rule-sets through VPN.",
+            2 => "Rejects matching ads, trackers, domains, or processName:app.exe cleanly.",
+            _ => "One per line: suffix:, domain:, processName:example.exe, process:, ruleset:, CIDR.",
         };
-        ui.label(egui::RichText::new(hint).size(10.5).color(pal.text_muted));
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(hint).size(10.0).color(pal.text_muted));
+            if self.route_dirty {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if chip_button(ui, &pal, "Сохранить", true).clicked() {
+                        if let Some(rt) = current {
+                            let (mut d, mut p, mut b) = (rt.direct.clone(), rt.proxy.clone(), rt.block.clone());
+                            match self.route_bucket {
+                                1 => p = self.route_edit_buf.clone(),
+                                2 => b = self.route_edit_buf.clone(),
+                                _ => d = self.route_edit_buf.clone(),
+                            }
+                            let def_out = if self.route_default_proxy { -1 } else { -2 };
+                            self.engine.update_route_simple(rt.id, d, p, b, def_out);
+                            self.route_dirty = false;
+                            self.push_local_notice("Правила маршрутизации сохранены");
+                        }
+                    }
+                });
+            }
+        });
         ui.add_space(6.0);
 
         let active_text = match self.route_bucket {
@@ -2727,10 +2827,19 @@ impl AetherApp {
             2 => block_txt,
             _ => direct_txt,
         };
+        let rt_id = current.map(|r| r.id).unwrap_or(-1);
+        let load_key = (rt_id, self.route_bucket);
+        if self.route_edit_loaded != load_key || (!self.route_dirty && self.route_edit_src != active_text) {
+            self.route_edit_loaded = load_key;
+            self.route_edit_src = active_text.to_string();
+            self.route_edit_buf = active_text.trim().to_string();
+            self.route_dirty = false;
+        }
+
         let placeholder = match self.route_bucket {
-            1 => "suffix:youtube.com\nsuffix:chatgpt.com\nruleset:geosite-ru-blocked",
-            2 => "ruleset:geosite-category-ads-all\nsuffix:ads.example.com",
-            _ => "suffix:ru\nsuffix:рф\nruleset:geoip-ru\ndomain:yandex.ru",
+            1 => "suffix:youtube.com\nprocessName:discord.exe\nruleset:geosite-ru-blocked",
+            2 => "ruleset:geosite-category-ads-all\nprocessName:example.exe",
+            _ => "suffix:ru\nsuffix:рф\nprocessName:steam.exe\nruleset:geoip-ru",
         };
 
         egui::ScrollArea::vertical()
@@ -2741,23 +2850,19 @@ impl AetherApp {
                     .fill(pal.surface_glass)
                     .stroke(Stroke::new(1.0_f32, pal.border_hairline))
                     .corner_radius(CornerRadius::same(8))
-                    .inner_margin(egui::Margin::same(12))
+                    .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.set_min_height(145.0);
-                        let content = if active_text.trim().is_empty() {
-                            placeholder
-                        } else {
-                            active_text.trim()
-                        };
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(content)
-                                    .font(FontId::monospace(11.0))
-                                    .color(if active_text.trim().is_empty() { pal.text_dim } else { pal.text_secondary }),
-                            )
-                            .selectable(true),
+                        let resp = ui.add_sized(
+                            Vec2::new(ui.available_width(), 155.0),
+                            egui::TextEdit::multiline(&mut self.route_edit_buf)
+                                .hint_text(placeholder)
+                                .font(FontId::monospace(11.0))
+                                .frame(false)
+                                .desired_width(f32::INFINITY),
                         );
+                        if resp.changed() {
+                            self.route_dirty = true;
+                        }
                     });
             });
     }
@@ -4571,6 +4676,23 @@ fn latency_color(ms: Option<i64>, pal: &ThemePalette) -> Color32 {
         Some(v) if v >= 400 => pal.status_high,
         _ => pal.status_idle,
     }
+}
+
+fn has_rule_line(bucket_text: &str, needle_lc: &str) -> bool {
+    let norm = |s: &str| -> String {
+        let t = s.trim().to_ascii_lowercase();
+        if let Some(rest) = t
+            .strip_prefix("processname:")
+            .or_else(|| t.strip_prefix("process_name:"))
+            .or_else(|| t.strip_prefix("exe:"))
+        {
+            format!("process:{}", rest.trim())
+        } else {
+            t
+        }
+    };
+    let target = norm(needle_lc);
+    bucket_text.lines().any(|l| norm(l) == target)
 }
 
 fn format_bytes_short(bytes: u64) -> String {

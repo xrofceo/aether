@@ -61,6 +61,7 @@ pub struct SimpleRoute {
 #[derive(Clone, Debug, Default)]
 pub struct SimpleConnection {
     pub label: String,
+    pub rule_token: String,
     pub outbound: String,
     pub bytes: u64,
     pub down_bytes: u64,
@@ -406,6 +407,10 @@ impl AetherEngine {
                 }
             };
 
+            let direct = normalize_rule_lines(&direct);
+            let proxy = normalize_rule_lines(&proxy);
+            let block = normalize_rule_lines(&block);
+            let block_for_close = block.clone();
             let mut simple_obj = Map::new();
             simple_obj.insert("direct".to_string(), Value::String(direct));
             simple_obj.insert("proxy".to_string(), Value::String(proxy));
@@ -428,6 +433,30 @@ impl AetherEngine {
                                     let _ = client.connect_profile(running.id, true, 30).await;
                                 }
                             }
+                        }
+                    } else if let Ok(conns) = client.list_connections().await {
+                        // Force-close existing sockets matching any newly blocked/routed token
+                        // so rule changes (e.g. Block AyuGram) take effect immediately.
+                        let norm_lines = |txt: &str| -> Vec<String> {
+                            txt.lines()
+                                .map(|l| l.trim().to_ascii_lowercase())
+                                .filter(|l| !l.is_empty())
+                                .collect()
+                        };
+                        let blocked_tokens = norm_lines(&block_for_close);
+                        let ids: Vec<String> = conns
+                            .connections
+                            .into_iter()
+                            .filter(|c| {
+                                let proc_tok = format!("process:{}", c.process.trim().to_ascii_lowercase());
+                                let dom_tok = format!("domain:{}", c.domain.trim().to_ascii_lowercase());
+                                (!c.process.trim().is_empty() && blocked_tokens.contains(&proc_tok))
+                                    || (!c.domain.trim().is_empty() && blocked_tokens.contains(&dom_tok))
+                            })
+                            .map(|c| c.id)
+                            .collect();
+                        if !ids.is_empty() {
+                            let _ = client.close_connections(Some(&ids), false).await;
                         }
                     }
                     refresh_routes_async(&inner, &client).await;
@@ -921,6 +950,7 @@ impl AetherEngine {
 
             let direct = merge_route_tokens(&detail.simple.direct, RU_DIRECT_RULES);
             let proxy = merge_route_tokens(&detail.simple.proxy, RU_PROXY_RULES);
+            let block_for_close = detail.simple.block.clone();
 
             let mut simple_obj = Map::new();
             simple_obj.insert("direct".to_string(), Value::String(direct));
@@ -942,6 +972,30 @@ impl AetherEngine {
                                     let _ = client.connect_profile(running.id, true, 30).await;
                                 }
                             }
+                        }
+                    } else if let Ok(conns) = client.list_connections().await {
+                        // Force-close existing sockets matching any newly blocked/routed token
+                        // so rule changes (e.g. Block AyuGram) take effect immediately.
+                        let norm_lines = |txt: &str| -> Vec<String> {
+                            txt.lines()
+                                .map(|l| l.trim().to_ascii_lowercase())
+                                .filter(|l| !l.is_empty())
+                                .collect()
+                        };
+                        let blocked_tokens = norm_lines(&block_for_close);
+                        let ids: Vec<String> = conns
+                            .connections
+                            .into_iter()
+                            .filter(|c| {
+                                let proc_tok = format!("process:{}", c.process.trim().to_ascii_lowercase());
+                                let dom_tok = format!("domain:{}", c.domain.trim().to_ascii_lowercase());
+                                (!c.process.trim().is_empty() && blocked_tokens.contains(&proc_tok))
+                                    || (!c.domain.trim().is_empty() && blocked_tokens.contains(&dom_tok))
+                            })
+                            .map(|c| c.id)
+                            .collect();
+                        if !ids.is_empty() {
+                            let _ = client.close_connections(Some(&ids), false).await;
                         }
                     }
                     refresh_routes_async(&inner, &client).await;
@@ -1285,7 +1339,8 @@ fn start_streams(inner: Arc<EngineInner>) {
                         let mut grouped: std::collections::BTreeMap<String, SimpleConnection> =
                             std::collections::BTreeMap::new();
                         for c in conns.connections {
-                            let raw = if !c.process.trim().is_empty() {
+                            let is_proc = !c.process.trim().is_empty();
+                            let raw = if is_proc {
                                 c.process.trim().to_string()
                             } else if !c.domain.trim().is_empty() {
                                 c.domain.trim().to_string()
@@ -1303,6 +1358,11 @@ fn start_streams(inner: Arc<EngineInner>) {
                             if cleaned.is_empty() {
                                 continue;
                             }
+                            let rule_token = if is_proc {
+                                format!("process:{raw}")
+                            } else {
+                                format!("domain:{raw}")
+                            };
                             let key = cleaned.to_ascii_lowercase();
                             let out_tag = if !c.outbound_tag.trim().is_empty() {
                                 c.outbound_tag
@@ -1311,6 +1371,7 @@ fn start_streams(inner: Arc<EngineInner>) {
                             };
                             let entry = grouped.entry(key).or_insert_with(|| SimpleConnection {
                                 label: cleaned,
+                                rule_token,
                                 outbound: out_tag.clone(),
                                 bytes: 0,
                                 down_bytes: 0,
@@ -1732,6 +1793,35 @@ fn unix_secs_to_hms(ts: i64) -> String {
 
 fn format_log_line(line: &LogLine) -> String {
     format!("{} {}", unix_secs_to_hms(line.time), line.text.trim())
+}
+
+fn normalize_rule_lines(input: &str) -> String {
+    let mut out = Vec::new();
+    for raw in input.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(rest) = lower
+            .strip_prefix("processname:")
+            .map(|_| &trimmed["processname:".len()..])
+            .or_else(|| lower.strip_prefix("process_name:").map(|_| &trimmed["process_name:".len()..]))
+            .or_else(|| lower.strip_prefix("exe:").map(|_| &trimmed["exe:".len()..]))
+        {
+            let name = rest.trim();
+            if !name.is_empty() {
+                out.push(format!("process:{name}"));
+            }
+        } else {
+            out.push(trimmed.to_string());
+        }
+    }
+    if out.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", out.join("\n"))
+    }
 }
 
 fn merge_route_tokens(existing: &str, additions: &[&str]) -> String {
