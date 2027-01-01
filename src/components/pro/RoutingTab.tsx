@@ -108,8 +108,10 @@ function normalizeRuleLines(raw: string): string {
     .map((line) => {
       const trimmed = line.trim();
       if (!trimmed) return '';
-      const match = /^(?:processname|process_name|exe)\s*:\s*(.+)$/i.exec(trimmed);
-      if (match) return `process:${match[1].trim()}`;
+      const procMatch = /^(?:processname|process_name|process|exe)\s*:\s*(.+)$/i.exec(trimmed);
+      if (procMatch) return `processName:${procMatch[1].trim()}`;
+      const pathMatch = /^(?:processpath|process_path)\s*:\s*(.+)$/i.exec(trimmed);
+      if (pathMatch) return `processPath:${pathMatch[1].trim()}`;
       return trimmed;
     })
     .filter(Boolean)
@@ -268,7 +270,7 @@ export function RoutingTab() {
   }, [activeRoute, ruleOrder]);
 
   const setAppRule = (exe: string, target: SimpleBucket) => {
-    const line = `process:${exe}`;
+    const line = `processName:${exe}`;
     const strip = (txt: string) =>
       txt
         .split(/\r?\n/)
@@ -285,10 +287,19 @@ export function RoutingTab() {
   };
 
   const getAppBucket = (exe: string): SimpleBucket | null => {
-    const line = `process:${exe.toLowerCase()}`;
-    if (draftDirect.toLowerCase().split(/\r?\n/).some((l) => l.trim() === line)) return 'direct';
-    if (draftProxy.toLowerCase().split(/\r?\n/).some((l) => l.trim() === line)) return 'proxy';
-    if (draftBlock.toLowerCase().split(/\r?\n/).some((l) => l.trim() === line)) return 'block';
+    const line = `processname:${exe.toLowerCase()}`;
+    const alt = `process:${exe.toLowerCase()}`;
+    const matches = (txt: string) =>
+      txt
+        .toLowerCase()
+        .split(/\r?\n/)
+        .some((l) => {
+          const t = l.trim();
+          return t === line || t === alt;
+        });
+    if (matches(draftDirect)) return 'direct';
+    if (matches(draftProxy)) return 'proxy';
+    if (matches(draftBlock)) return 'block';
     return null;
   };
 

@@ -448,9 +448,11 @@ impl AetherEngine {
                             .connections
                             .into_iter()
                             .filter(|c| {
-                                let proc_tok = format!("process:{}", c.process.trim().to_ascii_lowercase());
+                                let proc_tok = format!("processname:{}", c.process.trim().to_ascii_lowercase());
+                                let proc_alt = format!("process:{}", c.process.trim().to_ascii_lowercase());
                                 let dom_tok = format!("domain:{}", c.domain.trim().to_ascii_lowercase());
-                                (!c.process.trim().is_empty() && blocked_tokens.contains(&proc_tok))
+                                (!c.process.trim().is_empty()
+                                    && (blocked_tokens.contains(&proc_tok) || blocked_tokens.contains(&proc_alt)))
                                     || (!c.domain.trim().is_empty() && blocked_tokens.contains(&dom_tok))
                             })
                             .map(|c| c.id)
@@ -987,9 +989,11 @@ impl AetherEngine {
                             .connections
                             .into_iter()
                             .filter(|c| {
-                                let proc_tok = format!("process:{}", c.process.trim().to_ascii_lowercase());
+                                let proc_tok = format!("processname:{}", c.process.trim().to_ascii_lowercase());
+                                let proc_alt = format!("process:{}", c.process.trim().to_ascii_lowercase());
                                 let dom_tok = format!("domain:{}", c.domain.trim().to_ascii_lowercase());
-                                (!c.process.trim().is_empty() && blocked_tokens.contains(&proc_tok))
+                                (!c.process.trim().is_empty()
+                                    && (blocked_tokens.contains(&proc_tok) || blocked_tokens.contains(&proc_alt)))
                                     || (!c.domain.trim().is_empty() && blocked_tokens.contains(&dom_tok))
                             })
                             .map(|c| c.id)
@@ -1359,7 +1363,7 @@ fn start_streams(inner: Arc<EngineInner>) {
                                 continue;
                             }
                             let rule_token = if is_proc {
-                                format!("process:{raw}")
+                                format!("processName:{raw}")
                             } else {
                                 format!("domain:{raw}")
                             };
@@ -1807,11 +1811,22 @@ fn normalize_rule_lines(input: &str) -> String {
             .strip_prefix("processname:")
             .map(|_| &trimmed["processname:".len()..])
             .or_else(|| lower.strip_prefix("process_name:").map(|_| &trimmed["process_name:".len()..]))
+            .or_else(|| lower.strip_prefix("process:").map(|_| &trimmed["process:".len()..]))
             .or_else(|| lower.strip_prefix("exe:").map(|_| &trimmed["exe:".len()..]))
         {
             let name = rest.trim();
             if !name.is_empty() {
-                out.push(format!("process:{name}"));
+                // Core simple-route schema requires exact camelCase `processName:`!
+                out.push(format!("processName:{name}"));
+            }
+        } else if let Some(rest) = lower
+            .strip_prefix("processpath:")
+            .map(|_| &trimmed["processpath:".len()..])
+            .or_else(|| lower.strip_prefix("process_path:").map(|_| &trimmed["process_path:".len()..]))
+        {
+            let path = rest.trim();
+            if !path.is_empty() {
+                out.push(format!("processPath:{path}"));
             }
         } else {
             out.push(trimmed.to_string());

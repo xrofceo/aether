@@ -733,11 +733,24 @@ impl AetherApp {
         };
 
         let token = rule_token.trim();
-        let token_lc = token.to_ascii_lowercase();
+        let norm_tok = |s: &str| -> String {
+            let t = s.trim().to_ascii_lowercase();
+            if let Some(rest) = t
+                .strip_prefix("processname:")
+                .or_else(|| t.strip_prefix("process_name:"))
+                .or_else(|| t.strip_prefix("process:"))
+                .or_else(|| t.strip_prefix("exe:"))
+            {
+                format!("processname:{}", rest.trim())
+            } else {
+                t
+            }
+        };
+        let token_key = norm_tok(token);
         let strip = |txt: &str| -> String {
             txt.lines()
                 .map(str::trim)
-                .filter(|l| !l.is_empty() && l.to_ascii_lowercase() != token_lc)
+                .filter(|l| !l.is_empty() && norm_tok(l) != token_key)
                 .collect::<Vec<_>>()
                 .join("\n")
         };
@@ -2648,7 +2661,7 @@ impl AetherApp {
                         p.text(br.center(), Align2::CENTER_CENTER, *blbl, FontId::new(9.5, FontFamily::Proportional), if cur_b == bi { pal.text_primary } else { pal.text_muted });
                         if bresp.clicked() {
                             self.app_buckets.insert(exe.clone(), bi);
-                            let tok = format!("process:{exe}");
+                            let tok = format!("processName:{exe}");
                             self.apply_rule_to_active_route(snap, &tok, bi);
                             self.push_local_notice(format!("{exe} → {blbl}"));
                         }
@@ -3897,7 +3910,7 @@ impl AetherApp {
         let (left_text, left_col, is_update) = if let Some((msg, _)) = &self.local_notice {
             (truncate_str(msg, 52), pal.text_muted, false)
         } else if let Some(notice) = &snap.notice {
-            (truncate_str(notice, 52), pal.text_muted, false)
+            (truncate_str(notice, 84), pal.text_muted, false)
         } else if snap.update_available {
             let ver = snap.latest_version.as_deref().unwrap_or("new");
             (format!("{ver} available"), accent, true)
@@ -4684,9 +4697,10 @@ fn has_rule_line(bucket_text: &str, needle_lc: &str) -> bool {
         if let Some(rest) = t
             .strip_prefix("processname:")
             .or_else(|| t.strip_prefix("process_name:"))
+            .or_else(|| t.strip_prefix("process:"))
             .or_else(|| t.strip_prefix("exe:"))
         {
-            format!("process:{}", rest.trim())
+            format!("processname:{}", rest.trim())
         } else {
             t
         }

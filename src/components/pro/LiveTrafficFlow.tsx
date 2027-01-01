@@ -144,7 +144,7 @@ export function LiveTrafficFlow() {
       const proc = conn.processName?.trim();
       const isProcess = Boolean(proc);
       const label = proc || extractHost(conn.destination);
-      const ruleToken = isProcess ? `process:${label}` : `domain:${label}`;
+      const ruleToken = isProcess ? `processName:${label}` : `domain:${label}`;
       const id = ruleToken.toLowerCase();
       const outBucket = classifyOutbound(conn.outbound);
       const total = conn.downloadBytes + conn.uploadBytes;
