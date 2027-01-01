@@ -24,6 +24,7 @@ mod imp {
     use std::mem::{size_of, zeroed};
     use std::path::PathBuf;
     use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::{Arc, Mutex};
     use std::thread::{self, JoinHandle};
@@ -35,14 +36,14 @@ mod imp {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-        DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadIconW,
-        LoadImageW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-        SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenu, TranslateMessage,
-        UnregisterClassW, CREATESTRUCTW, GWLP_USERDATA, HICON, IDI_APPLICATION, IMAGE_ICON,
-        LR_DEFAULTCOLOR, LR_LOADFROMFILE, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN,
-        TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE,
-        WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_NULL, WM_RBUTTONUP,
-        WNDCLASSEXW, WS_POPUP,
+        DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW,
+        IsWindowVisible, LoadIconW, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassExW,
+        RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow,
+        TrackPopupMenu, TranslateMessage, UnregisterClassW, CREATESTRUCTW, GWLP_USERDATA, HICON,
+        IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LR_LOADFROMFILE, MF_SEPARATOR, MF_STRING,
+        MSG, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK,
+        WM_LBUTTONUP, WM_NCCREATE, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_POPUP,
     };
 
     const TRAY_CLASS_NAME: &str = "AetherNativeTrayWindow";
@@ -57,9 +58,13 @@ mod imp {
     const CMD_AUTO_BEST: usize = 1003;
     const CMD_QUIT: usize = 1004;
 
+    type WakeCb = Arc<dyn Fn() + Send + Sync>;
+
     struct TrayState {
         tx: Sender<TrayCommand>,
         tooltip: Arc<Mutex<String>>,
+        main_hwnd: Arc<AtomicIsize>,
+        wake_cb: Arc<Mutex<Option<WakeCb>>>,
         icon: HICON,
         owns_icon: bool,
         icon_added: bool,
@@ -74,6 +79,8 @@ mod imp {
         rx: Receiver<TrayCommand>,
         hwnd: isize,
         tooltip: Arc<Mutex<String>>,
+        main_hwnd: Arc<AtomicIsize>,
+        wake_cb: Arc<Mutex<Option<WakeCb>>>,
         thread: Option<JoinHandle<()>>,
     }
 
@@ -83,11 +90,17 @@ mod imp {
             let (cmd_tx, cmd_rx) = mpsc::channel();
             let (ready_tx, ready_rx) = mpsc::sync_channel::<Option<isize>>(1);
             let tooltip = Arc::new(Mutex::new(DEFAULT_TOOLTIP.to_string()));
+            let main_hwnd = Arc::new(AtomicIsize::new(0));
+            let wake_cb: Arc<Mutex<Option<WakeCb>>> = Arc::new(Mutex::new(None));
             let thread_tooltip = Arc::clone(&tooltip);
+            let thread_main_hwnd = Arc::clone(&main_hwnd);
+            let thread_wake_cb = Arc::clone(&wake_cb);
 
             let thread = thread::Builder::new()
                 .name("aether-tray".to_string())
-                .spawn(move || run_tray_loop(cmd_tx, thread_tooltip, ready_tx))
+                .spawn(move || {
+                    run_tray_loop(cmd_tx, thread_tooltip, thread_main_hwnd, thread_wake_cb, ready_tx)
+                })
                 .ok()?;
 
             let hwnd = ready_rx.recv().ok().flatten()?;
@@ -95,8 +108,23 @@ mod imp {
                 rx: cmd_rx,
                 hwnd,
                 tooltip,
+                main_hwnd,
+                wake_cb,
                 thread: Some(thread),
             })
+        }
+
+        /// Registers the main window HWND so Show/Hide works instantaneously
+        /// even while the UI event loop is asleep on a hidden window.
+        pub fn set_main_hwnd(&self, hwnd: isize) {
+            self.main_hwnd.store(hwnd, Ordering::Release);
+        }
+
+        /// Registers a callback to wake the UI render loop on any tray action.
+        pub fn set_wake_callback(&self, cb: WakeCb) {
+            if let Ok(mut guard) = self.wake_cb.lock() {
+                *guard = Some(cb);
+            }
         }
 
         /// Returns the next pending tray command without blocking.
@@ -252,7 +280,46 @@ mod imp {
         state.icon_added = false;
     }
 
-    fn show_context_menu(hwnd: HWND, tx: &Sender<TrayCommand>) {
+    fn fire_wake(wake_cb: &Arc<Mutex<Option<WakeCb>>>) {
+        if let Ok(guard) = wake_cb.lock() {
+            if let Some(cb) = guard.as_ref() {
+                cb();
+            }
+        }
+    }
+
+    fn toggle_main_window_win32(main_hwnd: isize) {
+        if main_hwnd == 0 {
+            return;
+        }
+        let h = main_hwnd as HWND;
+        unsafe {
+            if IsWindowVisible(h) != 0 {
+                ShowWindow(h, SW_HIDE);
+            } else {
+                ShowWindow(h, SW_SHOW);
+                ShowWindow(h, SW_RESTORE);
+                SetForegroundWindow(h);
+            }
+        }
+    }
+
+    fn dispatch_cmd(state: &TrayState, cmd: TrayCommand) {
+        let mh = state.main_hwnd.load(Ordering::Acquire);
+        if cmd == TrayCommand::ShowHide {
+            toggle_main_window_win32(mh);
+        }
+        let _ = state.tx.send(cmd);
+        fire_wake(&state.wake_cb);
+        if cmd == TrayCommand::Quit && mh != 0 {
+            unsafe {
+                ShowWindow(mh as HWND, SW_SHOW);
+                PostMessageW(mh as HWND, WM_CLOSE, 0, 0);
+            }
+        }
+    }
+
+    fn show_context_menu(hwnd: HWND, state: &TrayState) {
         unsafe {
             let menu = CreatePopupMenu();
             if menu.is_null() {
@@ -294,7 +361,7 @@ mod imp {
                 _ => None,
             };
             if let Some(cmd) = cmd {
-                let _ = tx.send(cmd);
+                dispatch_cmd(state, cmd);
             }
         }
     }
@@ -327,10 +394,10 @@ mod imp {
                 let event = (lparam & 0xFFFF) as u32;
                 match event {
                     WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
-                        let _ = state.tx.send(TrayCommand::ShowHide);
+                        dispatch_cmd(state, TrayCommand::ShowHide);
                     }
                     WM_RBUTTONUP => {
-                        show_context_menu(hwnd, &state.tx);
+                        show_context_menu(hwnd, state);
                     }
                     _ => {}
                 }
@@ -363,6 +430,8 @@ mod imp {
     fn run_tray_loop(
         tx: Sender<TrayCommand>,
         tooltip: Arc<Mutex<String>>,
+        main_hwnd: Arc<AtomicIsize>,
+        wake_cb: Arc<Mutex<Option<WakeCb>>>,
         ready_tx: mpsc::SyncSender<Option<isize>>,
     ) {
         let hinstance = unsafe { GetModuleHandleW(null()) };
@@ -388,6 +457,8 @@ mod imp {
         let mut state = Box::new(TrayState {
             tx,
             tooltip,
+            main_hwnd,
+            wake_cb,
             icon,
             owns_icon,
             icon_added: false,

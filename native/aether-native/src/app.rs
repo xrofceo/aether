@@ -574,6 +574,7 @@ pub struct AetherApp {
     shutdown_done: bool,
     quitting: bool,
     hidden_to_tray: bool,
+    main_hwnd: isize,
 }
 
 impl AetherApp {
@@ -600,10 +601,20 @@ impl AetherApp {
 
         let snap = engine.snapshot();
 
+        let tray = TrayHandle::start();
+        let main_hwnd = extract_win32_hwnd(cc);
+        if let Some(t) = tray.as_ref() {
+            t.set_main_hwnd(main_hwnd);
+            let tray_wake_ctx = cc.egui_ctx.clone();
+            t.set_wake_callback(Arc::new(move || {
+                tray_wake_ctx.request_repaint();
+            }));
+        }
+
         Self {
             engine,
             theme,
-            tray: TrayHandle::start(),
+            tray,
             ping_history: PingHistory::load(),
             clipboard_toast: ClipboardToastState::default(),
             smart_profiles: SmartProfilesStore::load(),
@@ -694,6 +705,7 @@ impl AetherApp {
             shutdown_done: false,
             quitting: false,
             hidden_to_tray: false,
+            main_hwnd,
         }
     }
 
@@ -1032,7 +1044,10 @@ impl AetherApp {
         } else if min_resp.clicked() {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
         } else if close_resp.clicked() {
-            if self.tray.is_some() {
+            if self.tray.is_some() && self.main_hwnd != 0 {
+                self.hidden_to_tray = true;
+                hide_win32_hwnd(self.main_hwnd);
+            } else if self.tray.is_some() {
                 self.hidden_to_tray = true;
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             } else {
@@ -3863,7 +3878,12 @@ impl eframe::App for AetherApp {
         while let Some(cmd) = self.tray.as_ref().and_then(|t| t.poll()) {
             match cmd {
                 TrayCommand::ShowHide => {
-                    if self.hidden_to_tray {
+                    if self.main_hwnd != 0 {
+                        self.hidden_to_tray = !is_win32_hwnd_visible(self.main_hwnd);
+                        if !self.hidden_to_tray {
+                            ctx.send_viewport_cmd(ViewportCommand::Focus);
+                        }
+                    } else if self.hidden_to_tray {
                         self.hidden_to_tray = false;
                         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
@@ -3892,7 +3912,11 @@ impl eframe::App for AetherApp {
             if !self.quitting && self.tray.is_some() {
                 self.hidden_to_tray = true;
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                if self.main_hwnd != 0 {
+                    hide_win32_hwnd(self.main_hwnd);
+                } else {
+                    ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                }
             } else {
                 self.shutdown_once();
             }
@@ -4604,6 +4628,45 @@ fn parse_hex_color(hex: &str) -> Option<Color32> {
 
 fn parse_hex_rgb01(hex: &str) -> Option<[f32; 3]> {
     parse_hex_color(hex).map(color_to_rgb01)
+}
+
+fn extract_win32_hwnd(cc: &eframe::CreationContext<'_>) -> isize {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(wh) = cc.window_handle() {
+            if let RawWindowHandle::Win32(win32) = wh.as_raw() {
+                return win32.hwnd.get();
+            }
+        }
+    }
+    let _ = cc;
+    0
+}
+
+fn hide_win32_hwnd(hwnd: isize) {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+        ShowWindow(hwnd as HWND, SW_HIDE);
+    }
+    #[cfg(not(windows))]
+    let _ = hwnd;
+}
+
+fn is_win32_hwnd_visible(hwnd: isize) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        return IsWindowVisible(hwnd as HWND) != 0;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        true
+    }
 }
 
 #[cfg(windows)]
