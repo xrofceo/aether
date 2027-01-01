@@ -527,6 +527,8 @@ pub struct AetherApp {
     smart_draft_exe: String,
     smart_draft_action: usize,
     local_notice: Option<(String, Instant)>,
+    qr_scanning: bool,
+    qr_rx: Option<std::sync::mpsc::Receiver<crate::qr_screen::QrScanOutcome>>,
 
     // Shader animation state (smoothly damped on CPU)
     last_frame: Instant,
@@ -657,6 +659,8 @@ impl AetherApp {
             smart_draft_exe: String::new(),
             smart_draft_action: 0,
             local_notice: None,
+            qr_scanning: false,
+            qr_rx: None,
             last_frame: Instant::now(),
             last_dt: 0.016,
             sim_time: 0.0,
@@ -722,6 +726,85 @@ impl AetherApp {
 
     fn push_local_notice(&mut self, msg: impl Into<String>) {
         self.local_notice = Some((msg.into(), Instant::now()));
+    }
+
+    fn start_qr_scan(&mut self, ctx: &egui::Context) {
+        if self.qr_scanning {
+            return;
+        }
+        self.qr_scanning = true;
+        let hwnd = self.main_hwnd;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.qr_rx = Some(rx);
+        let wake_ctx = ctx.clone();
+        self.push_local_notice("Сканирование QR с экрана...");
+        std::thread::spawn(move || {
+            let outcome = crate::qr_screen::scan_screen_qr_blocking(hwnd);
+            let _ = tx.send(outcome);
+            wake_ctx.request_repaint();
+        });
+    }
+
+    fn poll_qr_scan(&mut self, snap: &EngineSnapshot) {
+        let Some(ref rx) = self.qr_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(outcome) => {
+                self.qr_scanning = false;
+                self.qr_rx = None;
+                match outcome {
+                    crate::qr_screen::QrScanOutcome::Subscription { name, url } => {
+                        self.engine.add_group(name.clone(), Some(url));
+                        self.sub_form_open = false;
+                        self.push_local_notice(format!("Подписка добавлена по QR: {name}"));
+                    }
+                    crate::qr_screen::QrScanOutcome::Profile { uri } => {
+                        self.engine.import_uri(uri);
+                        self.import_open = false;
+                        self.push_local_notice("Сервер импортирован по QR");
+                    }
+                    crate::qr_screen::QrScanOutcome::Bundle(b) => {
+                        if let Some(sub_url) = b.sub_url.clone() {
+                            self.engine.add_group(b.name.clone(), Some(sub_url));
+                        } else if let Some(node_uri) = b.node_uri.clone() {
+                            self.engine.import_uri(node_uri);
+                        }
+                        if let Some(simple) = b.simple {
+                            if let Some(rt) = snap
+                                .routes
+                                .iter()
+                                .find(|r| r.active)
+                                .or_else(|| snap.routes.first())
+                            {
+                                let def_out = b.default_outbound.unwrap_or(rt.default_outbound);
+                                self.engine.update_route_simple(
+                                    rt.id,
+                                    simple.direct,
+                                    simple.proxy,
+                                    simple.block,
+                                    def_out,
+                                );
+                            }
+                        }
+                        self.sub_form_open = false;
+                        self.import_open = false;
+                        self.push_local_notice(format!("Пакет импортирован: {}", b.name));
+                    }
+                    crate::qr_screen::QrScanOutcome::NotFound => {
+                        self.push_local_notice("QR-код на экране не найден");
+                    }
+                    crate::qr_screen::QrScanOutcome::Error(msg) => {
+                        self.push_local_notice(msg);
+                    }
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.qr_scanning = false;
+                self.qr_rx = None;
+            }
+        }
     }
 
     fn apply_rule_to_active_route(&mut self, snap: &EngineSnapshot, rule_token: &str, target_bucket: usize) {
@@ -1998,7 +2081,7 @@ impl AetherApp {
         if self.import_open {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let input_w = (ui.available_width() - 88.0).max(160.0);
+                let input_w = (ui.available_width() - 156.0).max(120.0);
                 let resp = ui.add_sized(
                     Vec2::new(input_w, 30.0),
                     egui::TextEdit::singleline(&mut self.uri_input)
@@ -2011,6 +2094,11 @@ impl AetherApp {
                         self.engine.import_uri(uri);
                         self.import_open = false;
                     }
+                }
+                let qr_lbl = if self.qr_scanning { "..." } else { "QR" };
+                if ghost_button(ui, &pal, qr_lbl, !self.qr_scanning).clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.start_qr_scan(&ctx);
                 }
             });
         }
@@ -2971,7 +3059,9 @@ impl AetherApp {
                 }
 
                 ui.add_space(16.0);
+                let qr_clicked_outside;
                 if !self.sub_form_open {
+                    let mut clicked_qr = false;
                     ui.horizontal(|ui| {
                         let (tr, resp) = ui.allocate_exact_size(Vec2::new(82.0, 22.0), Sense::click());
                         if resp.hovered() {
@@ -2988,35 +3078,11 @@ impl AetherApp {
                             self.sub_form_open = true;
                         }
                         ui.add_space(18.0);
-                        let (qr, qresp) = ui.allocate_exact_size(Vec2::new(182.0, 22.0), Sense::click());
-                        if qresp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        let qcol = if qresp.hovered() { pal.text_primary } else { Color32::from_rgb(0x8A, 0x92, 0x9E) };
-                        let sc = Rect::from_center_size(Pos2::new(qr.left() + 6.0, qr.center().y), Vec2::splat(11.0));
-                        let sp = ui.painter();
-                        let st = Stroke::new(1.1_f32, qcol);
-                        sp.line_segment([sc.left_top(), Pos2::new(sc.left() + 3.0, sc.top())], st);
-                        sp.line_segment([sc.left_top(), Pos2::new(sc.left(), sc.top() + 3.0)], st);
-                        sp.line_segment([sc.right_top(), Pos2::new(sc.right() - 3.0, sc.top())], st);
-                        sp.line_segment([sc.right_top(), Pos2::new(sc.right(), sc.top() + 3.0)], st);
-                        sp.line_segment([sc.left_bottom(), Pos2::new(sc.left() + 3.0, sc.bottom())], st);
-                        sp.line_segment([sc.left_bottom(), Pos2::new(sc.left(), sc.bottom() - 3.0)], st);
-                        sp.line_segment([sc.right_bottom(), Pos2::new(sc.right() - 3.0, sc.bottom())], st);
-                        sp.line_segment([sc.right_bottom(), Pos2::new(sc.right(), sc.bottom() - 3.0)], st);
-                        sp.line_segment([Pos2::new(sc.left() + 2.0, sc.center().y), Pos2::new(sc.right() - 2.0, sc.center().y)], st);
-                        sp.text(
-                            Pos2::new(qr.left() + 18.0, qr.center().y),
-                            Align2::LEFT_CENTER,
-                            "Сканировать QR с экрана",
-                            FontId::new(11.5, FontFamily::Proportional),
-                            qcol,
-                        );
-                        if qresp.clicked() {
-                            self.push_local_notice("Open QR link and press Import");
-                        }
+                        clicked_qr = draw_qr_scan_action(ui, &pal, self.qr_scanning);
                     });
+                    qr_clicked_outside = clicked_qr;
                 } else {
+                    let mut clicked_qr = false;
                     ui.vertical(|ui| {
                         ui.add_sized(
                             Vec2::new(ui.available_width(), 28.0),
@@ -3030,25 +3096,33 @@ impl AetherApp {
                                 .hint_text("Subscription URL (https://...)"),
                         );
                         ui.add_space(8.0);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if text_action(ui, &pal, "Add", !self.sub_url_input.trim().is_empty() || !self.sub_name_input.trim().is_empty(), true).clicked() {
-                                let name = std::mem::take(&mut self.sub_name_input);
-                                let url = std::mem::take(&mut self.sub_url_input);
-                                let clean_name = if name.trim().is_empty() {
-                                    "Subscription".to_string()
-                                } else {
-                                    name.trim().to_string()
-                                };
-                                let clean_url = if url.trim().is_empty() { None } else { Some(url.trim().to_string()) };
-                                self.engine.add_group(clean_name, clean_url);
-                                self.sub_form_open = false;
-                            }
-                            ui.add_space(16.0);
-                            if text_action(ui, &pal, "Cancel", true, false).clicked() {
-                                self.sub_form_open = false;
-                            }
+                        ui.horizontal(|ui| {
+                            clicked_qr = draw_qr_scan_action(ui, &pal, self.qr_scanning);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if text_action(ui, &pal, "Add", !self.sub_url_input.trim().is_empty() || !self.sub_name_input.trim().is_empty(), true).clicked() {
+                                    let name = std::mem::take(&mut self.sub_name_input);
+                                    let url = std::mem::take(&mut self.sub_url_input);
+                                    let clean_name = if name.trim().is_empty() {
+                                        "Subscription".to_string()
+                                    } else {
+                                        name.trim().to_string()
+                                    };
+                                    let clean_url = if url.trim().is_empty() { None } else { Some(url.trim().to_string()) };
+                                    self.engine.add_group(clean_name, clean_url);
+                                    self.sub_form_open = false;
+                                }
+                                ui.add_space(16.0);
+                                if text_action(ui, &pal, "Cancel", true, false).clicked() {
+                                    self.sub_form_open = false;
+                                }
+                            });
                         });
                     });
+                    qr_clicked_outside = clicked_qr;
+                }
+                if qr_clicked_outside {
+                    let ctx = ui.ctx().clone();
+                    self.start_qr_scan(&ctx);
                 }
             });
     }
@@ -4027,6 +4101,8 @@ impl eframe::App for AetherApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let snap_for_qr = self.engine.snapshot();
+        self.poll_qr_scan(&snap_for_qr);
         while let Some(cmd) = self.tray.as_ref().and_then(|t| t.poll()) {
             match cmd {
                 TrayCommand::ShowHide => {
@@ -4723,6 +4799,45 @@ fn latency_color(ms: Option<i64>, pal: &ThemePalette) -> Color32 {
         Some(v) if v >= 400 => pal.status_high,
         _ => pal.status_idle,
     }
+}
+
+fn draw_qr_scan_action(ui: &mut egui::Ui, pal: &ThemePalette, scanning: bool) -> bool {
+    let label = if scanning {
+        "Сканирование..."
+    } else {
+        "Сканировать QR с экрана"
+    };
+    let (qr, qresp) = ui.allocate_exact_size(Vec2::new(188.0, 22.0), Sense::click());
+    if qresp.hovered() && !scanning {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let qcol = if scanning {
+        pal.text_muted
+    } else if qresp.hovered() {
+        pal.text_primary
+    } else {
+        Color32::from_rgb(0x8A, 0x92, 0x9E)
+    };
+    let sc = Rect::from_center_size(Pos2::new(qr.left() + 6.0, qr.center().y), Vec2::splat(11.0));
+    let sp = ui.painter();
+    let st = Stroke::new(1.1_f32, qcol);
+    sp.line_segment([sc.left_top(), Pos2::new(sc.left() + 3.0, sc.top())], st);
+    sp.line_segment([sc.left_top(), Pos2::new(sc.left(), sc.top() + 3.0)], st);
+    sp.line_segment([sc.right_top(), Pos2::new(sc.right() - 3.0, sc.top())], st);
+    sp.line_segment([sc.right_top(), Pos2::new(sc.right(), sc.top() + 3.0)], st);
+    sp.line_segment([sc.left_bottom(), Pos2::new(sc.left() + 3.0, sc.bottom())], st);
+    sp.line_segment([sc.left_bottom(), Pos2::new(sc.left(), sc.bottom() - 3.0)], st);
+    sp.line_segment([sc.right_bottom(), Pos2::new(sc.right() - 3.0, sc.bottom())], st);
+    sp.line_segment([sc.right_bottom(), Pos2::new(sc.right(), sc.bottom() - 3.0)], st);
+    sp.line_segment([Pos2::new(sc.left() + 2.0, sc.center().y), Pos2::new(sc.right() - 2.0, sc.center().y)], st);
+    sp.text(
+        Pos2::new(qr.left() + 18.0, qr.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::new(11.5, FontFamily::Proportional),
+        qcol,
+    );
+    !scanning && qresp.clicked()
 }
 
 fn has_rule_line(bucket_text: &str, needle_lc: &str) -> bool {

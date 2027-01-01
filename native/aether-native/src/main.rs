@@ -2,6 +2,7 @@
 
 mod app;
 mod features_ui;
+mod qr_screen;
 mod shader_view;
 mod share_bundle;
 mod tray;

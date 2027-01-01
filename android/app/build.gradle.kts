@@ -10,8 +10,8 @@ android {
         applicationId = "app.aether.vpn"
         minSdk = 26
         targetSdk = 34
-        versionCode = 406
-        versionName = "0.4.5"
+        versionCode = 407
+        versionName = "0.4.6"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
