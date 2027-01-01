@@ -63,6 +63,8 @@ pub struct SimpleConnection {
     pub label: String,
     pub outbound: String,
     pub bytes: u64,
+    pub down_bytes: u64,
+    pub up_bytes: u64,
     pub count: usize,
 }
 
@@ -1311,14 +1313,18 @@ fn start_streams(inner: Arc<EngineInner>) {
                                 label: cleaned,
                                 outbound: out_tag.clone(),
                                 bytes: 0,
+                                down_bytes: 0,
+                                up_bytes: 0,
                                 count: 0,
                             });
+                            entry.down_bytes = entry.down_bytes.saturating_add(c.download);
+                            entry.up_bytes = entry.up_bytes.saturating_add(c.upload);
                             entry.bytes = entry.bytes.saturating_add(c.upload).saturating_add(c.download);
                             entry.count += 1;
                         }
                         let mut list: Vec<SimpleConnection> = grouped.into_values().collect();
                         list.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| b.count.cmp(&a.count)));
-                        list.truncate(6);
+                        list.truncate(40);
                         update_snapshot(&inner_stats, |s| {
                             s.connections = list;
                         });

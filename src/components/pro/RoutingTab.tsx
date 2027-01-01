@@ -12,7 +12,7 @@ import { AndroidAppSplitPanel } from './AndroidAppSplitPanel';
 import { LiveTrafficFlow } from './LiveTrafficFlow';
 import { HairlineToggle } from './SettingsTab';
 
-type RoutingSubView = 'editor' | 'flow' | 'rules' | 'apps' | 'connections';
+type RoutingSubView = 'editor' | 'flow' | 'rules' | 'apps';
 type SimpleBucket = 'direct' | 'proxy' | 'block';
 
 const RU_BYPASS_LINES = [
@@ -101,13 +101,6 @@ function hasAllLines(existing: string, targets: string[]): boolean {
   return targets.every((t) => set.has(t.toLowerCase()));
 }
 
-function formatBytesCompact(bytes: number): string {
-  if (bytes <= 0) return '0 B';
-  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
-  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
-  if (bytes >= 1_000) return `${(bytes / 1_000).toFixed(0)} KB`;
-  return `${bytes} B`;
-}
 
 const BUCKET_META: Record<
   SimpleBucket,
@@ -134,7 +127,6 @@ export function RoutingTab() {
   const {
     routes,
     connections,
-    status,
     activeProfile,
     groups,
     setActiveRouteProfile,
@@ -144,7 +136,6 @@ export function RoutingTab() {
     toggleRouteRule,
     updateRuleSets,
     updateGeoAssets,
-    closeConnection,
   } = useAether();
   const { openQrShow } = useFeatures();
   const { t, locale } = useI18n();
@@ -448,10 +439,17 @@ export function RoutingTab() {
         {(
           [
             { id: 'editor', label: t.routing.simpleRules },
-            { id: 'flow', label: locale === 'ru' ? 'Поток' : 'Flow' },
+            {
+              id: 'flow',
+              label:
+                connections.length > 0
+                  ? `${locale === 'ru' ? 'Поток' : 'Flow'} (${connections.length})`
+                  : locale === 'ru'
+                    ? 'Поток'
+                    : 'Flow',
+            },
             { id: 'rules', label: t.routing.allRules },
             { id: 'apps', label: t.routing.apps },
-            { id: 'connections', label: `${t.routing.connections} (${connections.length})` },
           ] as const
         ).map((item) => {
           const isActive = subView === item.id;
@@ -494,8 +492,7 @@ export function RoutingTab() {
       </div>
 
       {/* Active Route Profile Selector + New / Delete */}
-      {subView !== 'connections' && (
-        <div className="flex items-center gap-2.5 pb-3 mb-3 border-b border-white/[0.04] flex-wrap shrink-0">
+      <div className="flex items-center gap-2.5 pb-3 mb-3 border-b border-white/[0.04] flex-wrap shrink-0">
           {routes.map((profile, idx) => (
             <div key={profile.id} className="group flex items-center gap-1.5">
               {idx > 0 && (
@@ -576,7 +573,6 @@ export function RoutingTab() {
             )}
           </span>
         </div>
-      )}
 
       {subView === 'editor' && (
         <div className="flex flex-col flex-1 min-h-0">
@@ -976,53 +972,6 @@ export function RoutingTab() {
           )}
         </div>
         )
-      )}
-
-      {subView === 'connections' && (
-        <div className="flex flex-col flex-1">
-          {connections.length === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center py-14 text-center">
-              <p className="text-[13px] text-[#8A8A94]">
-                No active connections.
-              </p>
-              <p className="text-[11.5px] text-[#5E5E68] mt-1.5">
-                {status?.connectionState === 'connected'
-                  ? 'New outbound streams will appear here automatically.'
-                  : 'Connect to inspect live traffic streams.'}
-              </p>
-            </div>
-          ) : (
-            <div className="flex flex-col">
-              {connections.map((conn) => (
-                <div
-                  key={conn.id}
-                  className="group h-[48px] flex items-center gap-4 border-b border-white/[0.04]"
-                >
-                  <div className="flex-1 min-w-0">
-                    <div className="text-[13px] text-[#DCDCE2] truncate leading-[1.25]">
-                      {conn.destination}
-                    </div>
-                    <div className="text-[10.5px] text-[#666670] truncate leading-[1.3] mt-0.5">
-                      {conn.processName ?? 'system'} · {conn.network.toUpperCase()} · {conn.outbound}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3 shrink-0 tabular-nums text-[11.5px] text-[#8E8E98]">
-                    <span>↓ {formatBytesCompact(conn.downloadBytes)}</span>
-                    <span>↑ {formatBytesCompact(conn.uploadBytes)}</span>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label={`Close connection to ${conn.destination}`}
-                    onClick={() => void closeConnection(conn.id)}
-                    className="w-5 text-center opacity-0 group-hover:opacity-70 hover:!opacity-100 focus-visible:opacity-100 text-[#8E8E98] hover:text-[#C06C6C] transition-opacity text-[14px] leading-none"
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
       )}
     </div>
   );

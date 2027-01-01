@@ -572,6 +572,8 @@ pub struct AetherApp {
 
     // Lifecycle
     shutdown_done: bool,
+    quitting: bool,
+    hidden_to_tray: bool,
 }
 
 impl AetherApp {
@@ -690,6 +692,8 @@ impl AetherApp {
             )),
             orb_ring_tex: Some(make_specular_ring_texture(&cc.egui_ctx, "orb_ring", 256)),
             shutdown_done: false,
+            quitting: false,
+            hidden_to_tray: false,
         }
     }
 
@@ -834,6 +838,10 @@ impl AetherApp {
     fn schedule_adaptive_repaint(&self, ctx: &egui::Context, snap: &EngineSnapshot) {
         let focused = ctx.input(|i| i.focused);
         let hero_active = self.theme.hero_mode >= 0;
+        if self.hidden_to_tray {
+            ctx.request_repaint_after(Duration::from_millis(500));
+            return;
+        }
         let ui_animating = self.tab_fade < 0.999
             || (self.pro_expanded && self.pro_reveal < 0.999)
             || self.orb_label_t < 0.999
@@ -1024,8 +1032,14 @@ impl AetherApp {
         } else if min_resp.clicked() {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
         } else if close_resp.clicked() {
-            self.shutdown_once();
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+            if self.tray.is_some() {
+                self.hidden_to_tray = true;
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            } else {
+                self.quitting = true;
+                self.shutdown_once();
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
         } else if bar_resp.drag_started() {
             let over_btn = close_resp.hovered()
                 || min_resp.hovered()
@@ -2137,19 +2151,23 @@ impl AetherApp {
         let accent = self.theme.accent_color(&pal);
         let k_ind = 1.0 - (-self.last_dt * 18.0).exp();
 
-        // Exact 5 sub-tabs matching RoutingTab.tsx pixel-for-pixel + Share pill on right!
+        // Exact 4 sub-tabs (merged Соединения into Поток!) + Share pill on right
         let mut target_sub_x = ui.min_rect().left();
         let mut target_sub_w = 90.0;
         let mut sub_bottom_y = ui.cursor().top() + 34.0;
+        let total_conns: usize = snap.connections.iter().map(|c| c.count).sum();
+        let flow_lbl = if total_conns > 0 {
+            format!("Поток ({total_conns})")
+        } else {
+            "Поток".to_string()
+        };
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
-            let conn_lbl = format!("Соединения ({})", snap.connections.len());
+            ui.spacing_mut().item_spacing.x = 16.0;
             let sub_items = [
                 "Простые правила",
-                "Поток",
+                flow_lbl.as_str(),
                 "Все правила",
                 "Приложения",
-                conn_lbl.as_str(),
             ];
             for (idx, lbl) in sub_items.iter().enumerate() {
                 let active = self.route_sub_tab == idx;
@@ -2241,7 +2259,7 @@ impl AetherApp {
         );
         ui.add_space(12.0);
 
-        // Sub-tab 1: Поток
+        // Sub-tab 1: Поток (merged live connections Bezier flow diagram!)
         if self.route_sub_tab == 1 {
             if snap.connections.is_empty() {
                 ui.add_space(104.0);
@@ -2260,24 +2278,240 @@ impl AetherApp {
                     ui.label(egui::RichText::new("Подключитесь, чтобы увидеть карту маршрутизации в реальном времени.").size(11.0).color(pal.text_muted));
                 });
             } else {
-                egui::ScrollArea::vertical().id_salt("flow_list_scroll").auto_shrink([false, false]).show(ui, |ui| {
-                    for c in &snap.connections {
-                        let lower = c.outbound.to_ascii_lowercase();
-                        let (kind, col) = if lower.contains("direct") || lower.contains("bypass") {
-                            ("DIRECT", pal.status_low)
-                        } else if lower.contains("block") || lower.contains("reject") {
-                            ("BLOCK", pal.status_high)
-                        } else {
-                            ("VPN", Color32::from_rgb(0x7D, 0xD3, 0xFC))
-                        };
-                        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::hover());
-                        let p = ui.painter();
-                        p.line_segment([Pos2::new(r.left(), r.bottom() - 0.5), Pos2::new(r.right(), r.bottom() - 0.5)], Stroke::new(0.5_f32, pal.border_hairline));
-                        p.circle_filled(Pos2::new(r.left() + 6.0, r.center().y), 2.8, col);
-                        p.text(Pos2::new(r.left() + 18.0, r.center().y), Align2::LEFT_CENTER, truncate_str(&c.label, 32), FontId::monospace(11.5), pal.text_primary);
-                        p.text(Pos2::new(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, format!("{} · {}", c.count, kind), FontId::monospace(10.0), col);
+                // Classify each source (respecting 1-click user override in app_buckets)
+                let classify = |label: &str, outbound: &str| -> usize {
+                    if let Some(&b) = self.app_buckets.get(&label.to_ascii_lowercase()) {
+                        return b;
                     }
-                });
+                    let lo = outbound.to_ascii_lowercase();
+                    if lo.contains("direct") || lo.contains("bypass") || lo == "freedom" {
+                        1
+                    } else if lo.contains("block") || lo.contains("reject") || lo == "blackhole" {
+                        2
+                    } else {
+                        0
+                    }
+                };
+
+                let mut bucket_conns = [0usize; 3];
+                let mut bucket_bytes = [0u64; 3];
+                let mut sum_bytes: u64 = 0;
+                for c in &snap.connections {
+                    let b = classify(&c.label, &c.outbound);
+                    bucket_conns[b] += c.count;
+                    bucket_bytes[b] = bucket_bytes[b].saturating_add(c.bytes);
+                    sum_bytes = sum_bytes.saturating_add(c.bytes);
+                }
+                let sum_conns: usize = bucket_conns.iter().sum();
+
+                // Summary bar matching screenshot pixel-for-pixel
+                let (sb_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+                let sbp = ui.painter();
+                let c_vpn = Color32::from_rgb(0x7D, 0xD3, 0xFC);
+                let c_dir = pal.status_low;
+                let c_blk = pal.status_high;
+                sbp.circle_filled(Pos2::new(sb_rect.left() + 4.0, sb_rect.center().y), 2.5, c_vpn);
+                sbp.text(
+                    Pos2::new(sb_rect.left() + 14.0, sb_rect.center().y),
+                    Align2::LEFT_CENTER,
+                    format!("{sum_conns} соед. · {} источн.  ·  {}", snap.connections.len(), format_bytes_short(sum_bytes)),
+                    FontId::monospace(10.5),
+                    pal.text_secondary,
+                );
+                sbp.text(
+                    Pos2::new(sb_rect.right(), sb_rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    "Клик по сегменту меняет маршрут в 1 нажатие",
+                    FontId::new(10.0, FontFamily::Proportional),
+                    pal.text_muted,
+                );
+                sbp.line_segment(
+                    [Pos2::new(sb_rect.left(), sb_rect.bottom() + 2.0), Pos2::new(sb_rect.right(), sb_rect.bottom() + 2.0)],
+                    Stroke::new(0.5_f32, pal.border_hairline),
+                );
+                ui.add_space(16.0);
+
+                // 2-column Bezier flow diagram inside ScrollArea
+                let mut changed_rule_out: Option<(String, usize)> = None;
+                let bucket_meta = [
+                    ("VPN", c_vpn),
+                    ("Напрямую", c_dir),
+                    ("Блок", c_blk),
+                ];
+                let app_buckets_ref = &self.app_buckets;
+                let classify_row = |label: &str, outbound: &str| -> usize {
+                    if let Some(&b) = app_buckets_ref.get(&label.to_ascii_lowercase()) {
+                        return b;
+                    }
+                    let lo = outbound.to_ascii_lowercase();
+                    if lo.contains("direct") || lo.contains("bypass") || lo == "freedom" {
+                        1
+                    } else if lo.contains("block") || lo.contains("reject") || lo == "blackhole" {
+                        2
+                    } else {
+                        0
+                    }
+                };
+                egui::ScrollArea::vertical()
+                    .id_salt("flow_diagram_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let avail_w = (ui.available_width() - 8.0).max(320.0);
+                        let row_h = 48.0;
+                        let gap_y = 6.0;
+                        let right_w = 178.0_f32.min(avail_w * 0.34);
+                        let mid_w = 82.0_f32.min(avail_w * 0.20).max(48.0);
+                        let left_w = (avail_w - right_w - mid_w).max(160.0);
+                        let left_h = (snap.connections.len() as f32) * (row_h + gap_y);
+                        let right_h = 3.0 * 52.0 + 2.0 * 12.0;
+                        let total_h = left_h.max(right_h + 12.0);
+
+                        let (canvas_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, total_h), Sense::hover());
+                        let right_x = canvas_rect.right() - right_w;
+                        let right_top = canvas_rect.top() + 6.0;
+
+                        // Bucket card anchors (left-center dot of VPN / Напрямую / Блок)
+                        let mut bucket_anchors = [Pos2::ZERO; 3];
+                        for (bi, (bname, bcol)) in bucket_meta.iter().enumerate() {
+                            let by = right_top + bi as f32 * (52.0 + 12.0);
+                            let card = Rect::from_min_size(Pos2::new(right_x, by), Vec2::new(right_w, 52.0));
+                            bucket_anchors[bi] = Pos2::new(card.left(), card.center().y);
+                            let p = ui.painter();
+                            p.rect(
+                                card,
+                                CornerRadius::same(10),
+                                pal.surface_glass,
+                                Stroke::new(1.0_f32, pal.border_hairline),
+                                StrokeKind::Inside,
+                            );
+                            p.circle_filled(Pos2::new(card.left() + 14.0, card.top() + 19.0), 3.0, *bcol);
+                            p.text(
+                                Pos2::new(card.left() + 24.0, card.top() + 19.0),
+                                Align2::LEFT_CENTER,
+                                *bname,
+                                FontId::new(12.0, FontFamily::Name("semibold".into())),
+                                pal.text_primary,
+                            );
+                            let pct = if sum_conns > 0 {
+                                format!("{} соед. · {}%", bucket_conns[bi], (bucket_conns[bi] * 100) / sum_conns)
+                            } else {
+                                "0 соед.".to_string()
+                            };
+                            p.text(
+                                Pos2::new(card.left() + 14.0, card.top() + 36.0),
+                                Align2::LEFT_CENTER,
+                                if bucket_conns[bi] > 0 { pct } else { "0 соед.".to_string() },
+                                FontId::monospace(10.0),
+                                pal.text_muted,
+                            );
+                            p.text(
+                                Pos2::new(card.right() - 12.0, card.top() + 20.0),
+                                Align2::RIGHT_CENTER,
+                                format_bytes_short(bucket_bytes[bi]),
+                                FontId::monospace(11.0),
+                                pal.text_secondary,
+                            );
+                        }
+
+                        // Left source rows + animated cubic Bezier streams to bucket cards
+                        let flow_speed = 0.55 + self.smooth_traffic * 0.70;
+                        for (i, c) in snap.connections.iter().enumerate() {
+                            let b = classify_row(&c.label, &c.outbound);
+                            let col = bucket_meta[b].1;
+                            let ry = canvas_rect.top() + i as f32 * (row_h + gap_y);
+                            let row = Rect::from_min_size(Pos2::new(canvas_rect.left(), ry), Vec2::new(left_w, row_h));
+
+                            let p = ui.painter();
+                            p.line_segment(
+                                [Pos2::new(row.left(), row.bottom()), Pos2::new(row.right(), row.bottom())],
+                                Stroke::new(0.5_f32, pal.border_hairline),
+                            );
+                            p.circle_filled(Pos2::new(row.left() + 6.0, row.center().y), 2.8, col);
+                            let name_clip = Rect::from_min_max(Pos2::new(row.left() + 16.0, row.top()), Pos2::new(row.right() - 134.0, row.bottom()));
+                            p.with_clip_rect(name_clip).text(
+                                Pos2::new(row.left() + 18.0, row.top() + 17.0),
+                                Align2::LEFT_CENTER,
+                                &c.label,
+                                FontId::new(12.0, FontFamily::Name("semibold".into())),
+                                pal.text_primary,
+                            );
+                            let sub = format!(
+                                "{}× · {}  ↓{} ↑{}",
+                                c.count,
+                                format_bytes_short(c.bytes),
+                                format_bytes_short(c.down_bytes),
+                                format_bytes_short(c.up_bytes),
+                            );
+                            p.with_clip_rect(name_clip).text(
+                                Pos2::new(row.left() + 18.0, row.top() + 33.0),
+                                Align2::LEFT_CENTER,
+                                sub,
+                                FontId::monospace(9.8),
+                                pal.text_muted,
+                            );
+
+                            // Segmented [VPN | Прямо | Блок] pill
+                            let seg_rect = Rect::from_min_max(
+                                Pos2::new(row.right() - 126.0, row.center().y - 11.0),
+                                Pos2::new(row.right() - 4.0, row.center().y + 11.0),
+                            );
+                            p.rect(seg_rect, CornerRadius::same(6), pal.surface_glass, Stroke::new(1.0_f32, pal.border_hairline), StrokeKind::Inside);
+                            let sw = seg_rect.width() / 3.0;
+                            for (bi, blbl) in ["VPN", "Прямо", "Блок"].iter().enumerate() {
+                                let br = Rect::from_min_max(
+                                    Pos2::new(seg_rect.left() + bi as f32 * sw, seg_rect.top()),
+                                    Pos2::new(seg_rect.left() + (bi + 1) as f32 * sw, seg_rect.bottom()),
+                                );
+                                let bresp = ui.interact(br, Id::new(("flow_seg", &c.label, bi)), Sense::click());
+                                if bresp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                let p2 = ui.painter();
+                                if b == bi {
+                                    p2.rect_filled(br.shrink(1.0), CornerRadius::same(5), pal.surface_active);
+                                }
+                                p2.text(
+                                    br.center(),
+                                    Align2::CENTER_CENTER,
+                                    *blbl,
+                                    FontId::new(9.5, FontFamily::Proportional),
+                                    if b == bi { bucket_meta[bi].1 } else { pal.text_muted },
+                                );
+                                if bresp.clicked() && b != bi {
+                                    changed_rule_out = Some((c.label.clone(), bi));
+                                }
+                            }
+
+                            // Smooth cubic Bezier curve + animated travelling pulse dots
+                            let p_draw = ui.painter();
+                            let start = Pos2::new(row.right() + 2.0, row.center().y);
+                            let end = bucket_anchors[b];
+                            let cx = (start.x + end.x) * 0.5;
+                            let c1 = Pos2::new(cx, start.y);
+                            let c2 = Pos2::new(cx, end.y);
+                            p_draw.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                                [start, c1, c2, end],
+                                false,
+                                Color32::TRANSPARENT,
+                                Stroke::new(1.1_f32, with_alpha(col, 88)),
+                            ));
+                            p_draw.circle_filled(start, 2.0, col);
+                            p_draw.circle_filled(end, 2.2, col);
+                            for k in 0..2 {
+                                let t = (self.sim_time * flow_speed + i as f32 * 0.23 + k as f32 * 0.5).fract();
+                                let mt = 1.0 - t;
+                                let px = mt * mt * mt * start.x + 3.0 * mt * mt * t * c1.x + 3.0 * mt * t * t * c2.x + t * t * t * end.x;
+                                let py = mt * mt * mt * start.y + 3.0 * mt * mt * t * c1.y + 3.0 * mt * t * t * c2.y + t * t * t * end.y;
+                                p_draw.circle_filled(Pos2::new(px, py), 3.6, with_alpha(col, 46));
+                                p_draw.circle_filled(Pos2::new(px, py), 1.7, with_alpha(col, 230));
+                            }
+                        }
+                    });
+                if let Some((lbl, bi)) = changed_rule_out {
+                    self.app_buckets.insert(lbl.to_ascii_lowercase(), bi);
+                    let target_name = bucket_meta[bi].0;
+                    self.push_local_notice(format!("{lbl} → {target_name}"));
+                }
             }
             return;
         }
@@ -2326,29 +2560,6 @@ impl AetherApp {
                     }
                 }
             });
-            return;
-        }
-
-        // Sub-tab 4: Соединения (N)
-        if self.route_sub_tab == 4 {
-            if snap.connections.is_empty() {
-                ui.add_space(104.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new("No active connections.").size(13.0).color(pal.text_secondary));
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new("Connect to inspect live traffic streams.").size(11.0).color(pal.text_muted));
-                });
-            } else {
-                egui::ScrollArea::vertical().id_salt("conns_scroll").auto_shrink([false, false]).show(ui, |ui| {
-                    for c in &snap.connections {
-                        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::hover());
-                        let p = ui.painter();
-                        p.line_segment([Pos2::new(r.left(), r.bottom() - 0.5), Pos2::new(r.right(), r.bottom() - 0.5)], Stroke::new(0.5_f32, pal.border_hairline));
-                        p.text(Pos2::new(r.left() + 2.0, r.center().y - 6.0), Align2::LEFT_CENTER, &c.label, FontId::new(12.5, FontFamily::Proportional), pal.text_primary);
-                        p.text(Pos2::new(r.left() + 2.0, r.center().y + 9.0), Align2::LEFT_CENTER, format!("{} · {} stream(s)", c.outbound, c.count), FontId::new(10.5, FontFamily::Proportional), pal.text_muted);
-                    }
-                });
-            }
             return;
         }
 
@@ -3282,6 +3493,7 @@ impl AetherApp {
                 tp.text(Pos2::new(tr.left() + 2.0, tr.top() + 18.0), Align2::LEFT_CENTER, "TUN Mode", FontId::new(12.5, FontFamily::Proportional), pal.text_primary);
                 tp.text(Pos2::new(tr.left() + 2.0, tr.top() + 34.0), Align2::LEFT_CENTER, "Virtual network interface for full-system routing", FontId::new(10.5, FontFamily::Proportional), pal.text_muted);
                 if elev_clicked && elevation::relaunch_as_admin().is_ok() {
+                    self.quitting = true;
                     self.shutdown_once();
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
@@ -3651,8 +3863,15 @@ impl eframe::App for AetherApp {
         while let Some(cmd) = self.tray.as_ref().and_then(|t| t.poll()) {
             match cmd {
                 TrayCommand::ShowHide => {
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    if self.hidden_to_tray {
+                        self.hidden_to_tray = false;
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    } else {
+                        self.hidden_to_tray = true;
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                    }
                 }
                 TrayCommand::ToggleConnect => {
                     self.trigger_pulse();
@@ -3662,6 +3881,7 @@ impl eframe::App for AetherApp {
                     self.engine.auto_best();
                 }
                 TrayCommand::Quit => {
+                    self.quitting = true;
                     self.shutdown_once();
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
@@ -3669,7 +3889,13 @@ impl eframe::App for AetherApp {
         }
 
         if ctx.input(|i| i.viewport().close_requested()) {
-            self.shutdown_once();
+            if !self.quitting && self.tray.is_some() {
+                self.hidden_to_tray = true;
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            } else {
+                self.shutdown_once();
+            }
         }
 
         let pal = self.theme.palette();
@@ -4320,6 +4546,20 @@ fn latency_color(ms: Option<i64>, pal: &ThemePalette) -> Color32 {
         Some(v) if v >= 180 && v < 400 => pal.status_mid,
         Some(v) if v >= 400 => pal.status_high,
         _ => pal.status_idle,
+    }
+}
+
+fn format_bytes_short(bytes: u64) -> String {
+    if bytes == 0 {
+        "0 B".to_string()
+    } else if bytes >= 1_073_741_824 {
+        format!("{:.1} GB", bytes as f64 / 1_073_741_824.0)
+    } else if bytes >= 1_048_576 {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    } else if bytes >= 1024 {
+        format!("{} KB", bytes / 1024)
+    } else {
+        format!("{bytes} B")
     }
 }
 
