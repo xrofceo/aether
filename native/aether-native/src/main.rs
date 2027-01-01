@@ -55,7 +55,7 @@ fn main() -> eframe::Result<()> {
         viewport,
         depth_buffer: 24,
         stencil_buffer: 0,
-        multisampling: 0,
+        multisampling: 4,
         persist_window: false,
         centered: true,
         renderer: eframe::Renderer::Glow,

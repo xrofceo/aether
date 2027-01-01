@@ -225,10 +225,10 @@ mod tests {
         };
 
         let uri = encode_share_bundle(&bundle).expect("encoding should succeed");
-        assert!(uri.starts_with(SHARE_BUNDLE_PREFIX));
-        assert!(!uri.contains('='));
-        assert!(!uri.contains('+'));
-        assert!(!uri.contains('/'));
+        let payload = uri.strip_prefix(SHARE_BUNDLE_PREFIX).expect("prefix must exist");
+        assert!(!payload.contains('='));
+        assert!(!payload.contains('+'));
+        assert!(!payload.contains('/'));
 
         let decoded = decode_share_bundle(&uri).expect("decoding should succeed");
         assert_eq!(decoded, bundle);

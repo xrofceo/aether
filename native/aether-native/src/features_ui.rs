@@ -188,7 +188,7 @@ pub fn draw_ping_sparkline(
     // Subtle hairline baseline matching rgba(255,255,255,0.06).
     painter.line_segment(
         [Pos2::new(left, bottom), Pos2::new(right, bottom)],
-        Stroke::new(1.0, BORDER_HAIRLINE),
+        Stroke::new(1.0_f32, BORDER_HAIRLINE),
     );
 
     if samples.is_empty() {
@@ -246,7 +246,7 @@ pub fn draw_ping_sparkline(
         let pt = Pos2::new(x, y_for(ms));
         if let Some((prev, _)) = prev_pt {
             let seg_color = ping_color(ms, accent_ok, accent_mid, accent_bad);
-            painter.line_segment([prev, pt], Stroke::new(1.25, with_alpha(seg_color, 210)));
+            painter.line_segment([prev, pt], Stroke::new(1.25_f32, with_alpha(seg_color, 210)));
         }
         prev_pt = Some((pt, ms));
         last_pt = Some((pt, ms));
@@ -387,7 +387,7 @@ pub fn draw_smart_profiles_card(
 
     egui::Frame::NONE
         .fill(Color32::from_rgba_unmultiplied(11, 11, 15, 225))
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
@@ -447,7 +447,7 @@ pub fn draw_smart_profiles_card(
                         let y = rect.center().y;
                         ui.painter().line_segment(
                             [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
-                            Stroke::new(1.0, BORDER_HAIRLINE),
+                            Stroke::new(1.0_f32, BORDER_HAIRLINE),
                         );
                     }
                 }
@@ -546,7 +546,7 @@ fn hairline_chip(ui: &mut egui::Ui, label: &str, color: Color32) -> egui::Respon
     ui.painter()
         .rect_filled(rect, CornerRadius::same(6), fill);
     ui.painter()
-        .rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, border), StrokeKind::Inside);
+        .rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0_f32, border), StrokeKind::Inside);
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, color);
     resp
@@ -654,7 +654,7 @@ impl ClipboardToastState {
                 painter.rect_stroke(
                     card_rect,
                     CornerRadius::same(10),
-                    Stroke::new(1.0, BORDER_RIM),
+                    Stroke::new(1.0_f32, BORDER_RIM),
                     StrokeKind::Inside,
                 );
 
@@ -725,7 +725,7 @@ impl ClipboardToastState {
                 painter.rect_stroke(
                     import_rect,
                     CornerRadius::same(6),
-                    Stroke::new(1.0, with_alpha(ACCENT_OK, 110)),
+                    Stroke::new(1.0_f32, with_alpha(ACCENT_OK, 110)),
                     StrokeKind::Inside,
                 );
                 painter.text(

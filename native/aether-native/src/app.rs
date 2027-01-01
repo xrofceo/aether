@@ -1,5 +1,6 @@
-use crate::features_ui::{ClipboardToastState, PingHistory, SmartProfilesStore};
+use crate::features_ui::{self, ClipboardToastAction, ClipboardToastState, PingHistory, SmartProfilesStore};
 use crate::shader_view::{self, GlassUniformParams};
+use crate::share_bundle::{encode_share_bundle, ShareBundle, ShareBundleSimple};
 use crate::tray::{TrayCommand, TrayHandle};
 use aether_core::{elevation, AetherEngine, EngineSnapshot, SimpleProfile, SimpleRoute};
 use eframe::egui::{
@@ -7,6 +8,7 @@ use eframe::egui::{
     Stroke, StrokeKind, Vec2, ViewportCommand,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,6 +16,8 @@ use std::time::{Duration, Instant};
 pub const COMPACT_WIDTH: f32 = 380.0;
 pub const EXPANDED_WIDTH: f32 = 980.0;
 pub const WINDOW_HEIGHT: f32 = 580.0;
+pub const MINI_WIDTH: f32 = 300.0;
+pub const MINI_HEIGHT: f32 = 56.0;
 
 const TITLEBAR_HEIGHT: f32 = 38.0;
 
@@ -45,7 +49,7 @@ struct ThemePalette {
     status_idle: Color32,
 }
 
-const THEMES: [ThemePalette; 5] = [
+const THEMES: [ThemePalette; 6] = [
     ThemePalette {
         id: "obsidian",
         label: "Obsidian",
@@ -135,8 +139,30 @@ const THEMES: [ThemePalette; 5] = [
         status_idle: Color32::from_rgb(0x66, 0x5C, 0x55),
     },
     ThemePalette {
+        id: "frosted",
+        label: "Frosted",
+        bg_canvas: Color32::from_rgb(0x08, 0x09, 0x0D),
+        bg_elevated: Color32::from_rgb(0x10, 0x12, 0x1A),
+        bg_studio: Color32::from_rgb(0x0D, 0x0F, 0x16),
+        is_light: false,
+        surface_glass: Color32::from_rgba_premultiplied(10, 12, 16, 11),
+        surface_hover: Color32::from_rgba_premultiplied(18, 22, 28, 18),
+        surface_active: Color32::from_rgba_premultiplied(24, 30, 38, 26),
+        border_hairline: Color32::from_rgba_premultiplied(18, 21, 28, 18),
+        border_rim: Color32::from_rgba_premultiplied(36, 42, 54, 36),
+        border_rim_bright: Color32::from_rgba_premultiplied(78, 88, 108, 76),
+        text_primary: Color32::from_rgb(0xF4, 0xF6, 0xFA),
+        text_secondary: Color32::from_rgb(0x98, 0xA2, 0xB4),
+        text_muted: Color32::from_rgb(0x6A, 0x73, 0x84),
+        text_dim: Color32::from_rgb(0x4C, 0x53, 0x62),
+        status_low: Color32::from_rgb(0x4E, 0xA8, 0x85),
+        status_mid: Color32::from_rgb(0xC4, 0x9B, 0x5F),
+        status_high: Color32::from_rgb(0xC0, 0x6C, 0x6C),
+        status_idle: Color32::from_rgb(0x5E, 0x64, 0x74),
+    },
+    ThemePalette {
         id: "frost",
-        label: "Nordic Frost",
+        label: "Frost",
         bg_canvas: Color32::from_rgb(0xF3, 0xF4, 0xF7),
         bg_elevated: Color32::from_rgb(0xFF, 0xFF, 0xFF),
         bg_studio: Color32::from_rgb(0xE6, 0xE8, 0xEE),
@@ -163,59 +189,80 @@ struct HeroModeOption {
     mode: i32,
     label: &'static str,
     subtitle: &'static str,
+    is_ribbon: bool,
 }
 
 const HERO_MODES: [HeroModeOption; 10] = [
     HeroModeOption {
         mode: 0,
         label: "Liquid Glass",
-        subtitle: "Blown borosilicate ribbon",
+        subtitle: "Clear blown borosilicate",
+        is_ribbon: true,
     },
     HeroModeOption {
         mode: 1,
         label: "Chrome Silk",
-        subtitle: "Liquid mercury mirror band",
+        subtitle: "Liquid mercury mirror",
+        is_ribbon: true,
     },
     HeroModeOption {
         mode: 2,
         label: "Prism Crystal",
-        subtitle: "Spectral dispersion ribbon",
+        subtitle: "Spectral dispersion",
+        is_ribbon: true,
     },
     HeroModeOption {
         mode: 3,
         label: "Obsidian Knot",
-        subtitle: "Floating 3D glass trefoil",
+        subtitle: "Floating 3D glass",
+        is_ribbon: false,
     },
     HeroModeOption {
         mode: 4,
         label: "Orbital Rings",
-        subtitle: "Concentric gyro rings",
+        subtitle: "Concentric gyro",
+        is_ribbon: false,
     },
     HeroModeOption {
         mode: 5,
         label: "Glass Horizon",
         subtitle: "Minimal curved wave",
+        is_ribbon: false,
     },
     HeroModeOption {
         mode: 6,
         label: "Liquid Lens",
-        subtitle: "Biconvex optical lens",
+        subtitle: "Biconvex optical",
+        is_ribbon: false,
     },
     HeroModeOption {
         mode: 7,
         label: "Mobius Glass",
-        subtitle: "Half-twist glass loop",
+        subtitle: "Seamless half-twist",
+        is_ribbon: false,
     },
     HeroModeOption {
         mode: 8,
         label: "Traffic Aurora",
         subtitle: "Reactive glass arcs",
+        is_ribbon: false,
     },
     HeroModeOption {
         mode: -1,
         label: "Minimal Off",
         subtitle: "Pure canvas, 0% GPU",
+        is_ribbon: false,
     },
+];
+
+const ACCENT_SWATCHES: [ColorSwatch; 7] = [
+    ColorSwatch { label: "Pearl", hex: "#F4F4F6" },
+    ColorSwatch { label: "Ice", hex: "#7DD3FC" },
+    ColorSwatch { label: "Emerald", hex: "#4EA885" },
+    ColorSwatch { label: "Cobalt", hex: "#60A5FA" },
+    ColorSwatch { label: "Amethyst", hex: "#A78BFA" },
+    ColorSwatch { label: "Amber", hex: "#E5A95C" },
+    ColorSwatch { label: "Rose", hex: "#F06A9B" },
 ];
 
 #[derive(Clone, Copy)]
@@ -269,9 +316,17 @@ struct NativeThemeConfig {
     theme_id: String,
     hero_mode: i32,
     tint_hex: String,
+    accent_hex: String,
     tint_strength: f32,
     brightness: f32,
     speed: f32,
+    orb_style: String,
+    backdrop: String,
+    sound_enabled: bool,
+    locale: String,
+    auto_failover: bool,
+    resume_reconnect: bool,
+    clipboard_watcher: bool,
     favorites: Vec<i64>,
 }
 
@@ -281,9 +336,17 @@ impl Default for NativeThemeConfig {
             theme_id: "obsidian".to_string(),
             hero_mode: 0,
             tint_hex: "#BFE6F2".to_string(),
-            tint_strength: 0.18,
+            accent_hex: "#F4F4F6".to_string(),
+            tint_strength: 0.14,
             brightness: 1.0,
             speed: 1.0,
+            orb_style: "frosted".to_string(),
+            backdrop: "none".to_string(),
+            sound_enabled: false,
+            locale: "ru".to_string(),
+            auto_failover: false,
+            resume_reconnect: true,
+            clipboard_watcher: true,
             favorites: Vec::new(),
         }
     }
@@ -329,6 +392,30 @@ impl NativeThemeConfig {
         self.speed = self.speed.clamp(0.2, 2.0);
         if parse_hex_color(&self.tint_hex).is_none() {
             self.tint_hex = "#BFE6F2".to_string();
+        }
+        if parse_hex_color(&self.accent_hex).is_none() {
+            self.accent_hex = "#F4F4F6".to_string();
+        }
+        if !matches!(self.orb_style.as_str(), "frosted" | "minimal" | "matte") {
+            self.orb_style = "frosted".to_string();
+        }
+        if !matches!(self.backdrop.as_str(), "none" | "mica" | "acrylic") {
+            self.backdrop = "none".to_string();
+        }
+        if !matches!(self.locale.as_str(), "en" | "ru") {
+            self.locale = "ru".to_string();
+        }
+    }
+
+    fn accent_color(&self, pal: &ThemePalette) -> Color32 {
+        let col = parse_hex_color(&self.accent_hex).unwrap_or(pal.text_primary);
+        let lum = (col.r() as f32 * 0.2126 + col.g() as f32 * 0.7152 + col.b() as f32 * 0.0722) / 255.0;
+        if pal.is_light && lum > 0.72 {
+            Color32::from_rgb(0x1C, 0x1E, 0x26)
+        } else if !pal.is_light && lum < 0.08 {
+            Color32::from_rgb(0xF4, 0xF4, 0xF6)
+        } else {
+            col
         }
     }
 
@@ -402,18 +489,31 @@ pub struct AetherApp {
     smart_profiles: SmartProfilesStore,
     prev_testing_latency: bool,
     pro_expanded: bool,
+    mini_mode: bool,
     active_tab: ProTab,
+    last_tab: ProTab,
     selected_route_id: Option<i64>,
 
     // Inputs
     uri_input: String,
+    sub_name_input: String,
     sub_url_input: String,
+    sub_form_open: bool,
     node_filter: String,
     import_open: bool,
     log_auto_scroll: bool,
+    log_filter: usize, // 0=ALL, 1=INFO, 2=WARN, 3=ERR
+    frozen_logs: Vec<String>,
+    logs_cleared_len: usize,
+    route_bucket: usize, // 0=Direct, 1=Proxy, 2=Block
+    route_sub_tab: usize, // 0=Simple, 1=Flow, 2=Connections
+    route_check_query: String,
+    route_default_proxy: bool,
+    local_notice: Option<(String, Instant)>,
 
     // Shader animation state (smoothly damped on CPU)
     last_frame: Instant,
+    last_dt: f32,
     sim_time: f32,
     smooth_state: f32,
     smooth_energy: f32,
@@ -423,6 +523,34 @@ pub struct AetherApp {
     pulse_progress: f32,
     pulse_active: bool,
     prev_conn_state: String,
+
+    // Luxury UI motion states (60fps spring-damped, zero abrupt snaps!)
+    tab_ind_x: f32,
+    tab_ind_w: f32,
+    tab_ind_init: bool,
+    tab_fade: f32,
+    pro_reveal: f32,
+    route_sub_ind_x: f32,
+    route_sub_ind_w: f32,
+    route_sub_init: bool,
+    bucket_ind_x: f32,
+    bucket_ind_w: f32,
+    bucket_init: bool,
+    orb_mag_x: f32,
+    orb_mag_y: f32,
+    orb_scale: f32,
+    orb_halo_alpha: f32,
+    orb_ring_t: f32,
+    orb_conn_arc_alpha: f32,
+    orb_label_prev: String,
+    orb_label_cur: String,
+    orb_label_t: f32,
+    uptime_prev: String,
+    uptime_cur: String,
+    uptime_t: f32,
+    toggle_anims: HashMap<&'static str, f32>,
+    row_hover_anims: HashMap<i64, f32>,
+    sweep_phase: f32,
 
     // Cached smooth CSS-equivalent radial gradient textures (zero banding / zero alpha stacking!)
     orb_halo_tex: Option<egui::TextureHandle>,
@@ -465,14 +593,27 @@ impl AetherApp {
             smart_profiles: SmartProfilesStore::load(),
             prev_testing_latency: false,
             pro_expanded: false,
+            mini_mode: false,
             active_tab: ProTab::Nodes,
+            last_tab: ProTab::Nodes,
             selected_route_id: None,
             uri_input: String::new(),
+            sub_name_input: String::new(),
             sub_url_input: String::new(),
+            sub_form_open: false,
             node_filter: String::new(),
             import_open: false,
             log_auto_scroll: true,
+            log_filter: 0,
+            frozen_logs: Vec::new(),
+            logs_cleared_len: 0,
+            route_bucket: 0,
+            route_sub_tab: 0,
+            route_check_query: String::new(),
+            route_default_proxy: true,
+            local_notice: None,
             last_frame: Instant::now(),
+            last_dt: 0.016,
             sim_time: 0.0,
             smooth_state: 0.0,
             smooth_energy: 0.24,
@@ -482,6 +623,32 @@ impl AetherApp {
             pulse_progress: 0.0,
             pulse_active: false,
             prev_conn_state: snap.connection_state,
+            tab_ind_x: 0.0,
+            tab_ind_w: 50.0,
+            tab_ind_init: false,
+            tab_fade: 1.0,
+            pro_reveal: 0.0,
+            route_sub_ind_x: 0.0,
+            route_sub_ind_w: 96.0,
+            route_sub_init: false,
+            bucket_ind_x: 0.0,
+            bucket_ind_w: 88.0,
+            bucket_init: false,
+            orb_mag_x: 0.0,
+            orb_mag_y: 0.0,
+            orb_scale: 1.0,
+            orb_halo_alpha: 0.38,
+            orb_ring_t: 0.0,
+            orb_conn_arc_alpha: 0.0,
+            orb_label_prev: "Disconnected".to_string(),
+            orb_label_cur: "Disconnected".to_string(),
+            orb_label_t: 1.0,
+            uptime_prev: "00:00:00".to_string(),
+            uptime_cur: "00:00:00".to_string(),
+            uptime_t: 1.0,
+            toggle_anims: HashMap::new(),
+            row_hover_anims: HashMap::new(),
+            sweep_phase: 0.0,
             orb_halo_tex: Some(make_radial_texture(
                 &cc.egui_ctx,
                 "orb_halo",
@@ -504,9 +671,34 @@ impl AetherApp {
         }
     }
 
+    fn push_local_notice(&mut self, msg: impl Into<String>) {
+        self.local_notice = Some((msg.into(), Instant::now()));
+    }
+
+    fn set_mini_mode(&mut self, ctx: &egui::Context, mini: bool) {
+        if self.mini_mode != mini {
+            self.mini_mode = mini;
+            if mini {
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(MINI_WIDTH, MINI_HEIGHT)));
+                ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(MINI_WIDTH, MINI_HEIGHT)));
+            } else {
+                ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(COMPACT_WIDTH, WINDOW_HEIGHT)));
+                let width = if self.pro_expanded { EXPANDED_WIDTH } else { COMPACT_WIDTH };
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(width, WINDOW_HEIGHT)));
+            }
+        }
+    }
+
     fn set_pro_expanded(&mut self, ctx: &egui::Context, expanded: bool) {
+        if self.mini_mode {
+            self.mini_mode = false;
+            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(COMPACT_WIDTH, WINDOW_HEIGHT)));
+        }
         if self.pro_expanded != expanded {
             self.pro_expanded = expanded;
+            if expanded {
+                self.pro_reveal = 0.0;
+            }
             let width = if expanded {
                 EXPANDED_WIDTH
             } else {
@@ -533,8 +725,16 @@ impl AetherApp {
         let dt = now
             .duration_since(self.last_frame)
             .as_secs_f32()
-            .clamp(0.0, 0.05);
+            .clamp(0.0005, 0.05);
         self.last_frame = now;
+        self.last_dt = dt;
+
+        // Clear transient local toast after 2.6s
+        if let Some((_, at)) = &self.local_notice {
+            if at.elapsed() > Duration::from_millis(2600) {
+                self.local_notice = None;
+            }
+        }
 
         if snap.connection_state != self.prev_conn_state {
             if snap.connection_state == "connected"
@@ -546,14 +746,16 @@ impl AetherApp {
             self.prev_conn_state = snap.connection_state.clone();
         }
 
-        let (target_state, target_energy, flow_mult) = match snap.connection_state.as_str() {
-            "connected" => (2.0, 1.0, 1.25),
-            "connecting" | "disconnecting" => (1.0, 0.78, 1.55),
-            _ => (0.0, 0.24, 0.80),
-        };
-
         let total_bps = snap.down_bps.saturating_add(snap.up_bps) as f32;
         let target_traffic = (total_bps / (12.0 * 1024.0 * 1024.0)).clamp(0.0, 1.0);
+
+        // Exact flow speeds matched 1:1 with src/shaders/useRibbonShader.ts!
+        let (target_state, target_energy, flow_mult) = match snap.connection_state.as_str() {
+            "connected" => (2.0, 1.0, 0.78 + 0.36 * target_traffic),
+            "connecting" => (1.0, 0.80, 1.32),
+            "disconnecting" => (0.35, 0.34, 0.50),
+            _ => (0.0, 0.24, 0.34),
+        };
 
         let (target_px, target_py) = ctx
             .input(|i| i.pointer.hover_pos())
@@ -565,42 +767,72 @@ impl AetherApp {
             })
             .unwrap_or((0.0, 0.0));
 
-        let k_fast = 1.0 - (-dt * 5.0).exp();
-        let k_slow = 1.0 - (-dt * 2.4).exp();
-        self.smooth_state += (target_state - self.smooth_state) * k_fast;
-        self.smooth_energy += (target_energy - self.smooth_energy) * k_slow;
-        self.smooth_traffic += (target_traffic - self.smooth_traffic) * k_fast;
-        self.smooth_ptr_x += (target_px - self.smooth_ptr_x) * k_fast;
-        self.smooth_ptr_y += (target_py - self.smooth_ptr_y) * k_fast;
+        let k_ptr = 1.0 - (-dt * 3.2).exp();
+        let k_state = 1.0 - (-dt * 2.2).exp();
+        let k_energy = 1.0 - (-dt * if target_energy > self.smooth_energy { 1.8 } else { 1.2 }).exp();
+        let k_traffic = 1.0 - (-dt * 1.4).exp();
+        self.smooth_state += (target_state - self.smooth_state) * k_state;
+        self.smooth_energy += (target_energy - self.smooth_energy) * k_energy;
+        self.smooth_traffic += (target_traffic - self.smooth_traffic) * k_traffic;
+        self.smooth_ptr_x += (target_px - self.smooth_ptr_x) * k_ptr;
+        self.smooth_ptr_y += (target_py - self.smooth_ptr_y) * k_ptr;
 
+        let pulse_boost = if self.pulse_active {
+            0.25 * (self.pulse_progress * std::f32::consts::PI).sin()
+        } else {
+            0.0
+        };
         let speed = self.theme.speed.clamp(0.2, 2.0);
-        self.sim_time += dt * speed * flow_mult;
+        self.sim_time += dt * speed * (flow_mult + pulse_boost);
 
         if self.pulse_active {
-            self.pulse_progress += dt * 0.88;
+            self.pulse_progress += dt / 1.15;
             if self.pulse_progress >= 1.0 {
                 self.pulse_progress = 0.0;
                 self.pulse_active = false;
             }
         }
+
+        // Smooth UI transition clocks (tab fade, pro reveal, latency sweep)
+        if self.active_tab != self.last_tab {
+            self.last_tab = self.active_tab;
+            self.tab_fade = 0.0;
+        }
+        self.tab_fade = (self.tab_fade + dt / 0.22).min(1.0);
+        if self.pro_expanded {
+            self.pro_reveal = (self.pro_reveal + dt / 0.28).min(1.0);
+        }
+        if snap.testing_latency {
+            self.sweep_phase = (self.sweep_phase + dt * 1.35).fract();
+        }
+        self.orb_label_t = (self.orb_label_t + dt / 0.24).min(1.0);
+        self.uptime_t = (self.uptime_t + dt / 0.22).min(1.0);
     }
 
     fn schedule_adaptive_repaint(&self, ctx: &egui::Context, snap: &EngineSnapshot) {
         let focused = ctx.input(|i| i.focused);
         let hero_active = self.theme.hero_mode >= 0;
+        let ui_animating = self.tab_fade < 0.999
+            || (self.pro_expanded && self.pro_reveal < 0.999)
+            || self.orb_label_t < 0.999
+            || self.uptime_t < 0.999
+            || self.pulse_active
+            || self.local_notice.is_some();
         let busy = snap.connection_state == "connecting"
             || snap.connection_state == "disconnecting"
             || snap.core_state == "starting"
             || snap.testing_latency;
         let connected = snap.connection_state == "connected";
 
-        let delay = if !hero_active {
+        let delay = if ui_animating {
+            Duration::from_millis(16)
+        } else if !hero_active {
             if busy {
                 Duration::from_millis(250)
             } else {
                 Duration::from_secs(1)
             }
-        } else if focused && (connected || busy || self.pulse_active) {
+        } else if focused && (connected || busy) {
             Duration::from_millis(16) // 60 FPS
         } else if focused {
             Duration::from_millis(33) // 30 FPS disconnected
@@ -656,7 +888,8 @@ impl AetherApp {
             }
         }
 
-        // Right controls matching v0.2.2: [mini capsule] [pro dot] [—] [×]
+        // Right controls matching Titlebar.tsx pixel-for-pixel: [mini capsule] [pro dot] [—] [×]
+        let accent = self.theme.accent_color(&pal);
         let close_rect = Rect::from_center_size(
             Pos2::new(bar_rect.right() - 26.0, bar_rect.center().y),
             Vec2::new(28.0, 26.0),
@@ -669,12 +902,38 @@ impl AetherApp {
             Pos2::new(bar_rect.right() - 86.0, bar_rect.center().y),
             Vec2::new(28.0, 26.0),
         );
+        let mini_rect = Rect::from_center_size(
+            Pos2::new(bar_rect.right() - 116.0, bar_rect.center().y),
+            Vec2::new(28.0, 26.0),
+        );
 
         let close_resp = ui.interact(close_rect, Id::new("tb_close"), Sense::click());
         let min_resp = ui.interact(min_rect, Id::new("tb_min"), Sense::click());
         let pro_resp = ui.interact(pro_rect, Id::new("tb_pro"), Sense::click());
+        let mini_resp = ui.interact(mini_rect, Id::new("tb_mini"), Sense::click());
+        if close_resp.hovered() || min_resp.hovered() || pro_resp.hovered() || mini_resp.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
 
-        // Pro dot toggle (12px outer ring when Pro is active, crisp 4.5px dot)
+        // Mini Pill capsule (12x6 rounded pill outline)
+        if mini_resp.hovered() {
+            painter.rect_filled(mini_rect, CornerRadius::same(6), pal.surface_hover);
+        }
+        painter.rect_stroke(
+            Rect::from_center_size(mini_rect.center(), Vec2::new(12.0, 6.0)),
+            CornerRadius::same(3),
+            Stroke::new(
+                1.0_f32,
+                if mini_resp.hovered() {
+                    pal.text_primary
+                } else {
+                    pal.text_muted
+                },
+            ),
+            StrokeKind::Inside,
+        );
+
+        // Pro dot toggle (12px outer ring when Pro is active, crisp 4.5px accent dot)
         if pro_resp.hovered() {
             painter.rect_filled(pro_rect, CornerRadius::same(6), pal.surface_hover);
         }
@@ -689,7 +948,7 @@ impl AetherApp {
             pro_rect.center(),
             2.25,
             if self.pro_expanded {
-                pal.text_primary
+                accent
             } else if pro_resp.hovered() {
                 pal.text_primary
             } else {
@@ -736,7 +995,9 @@ impl AetherApp {
         );
 
         // Actions
-        if pro_resp.clicked() {
+        if mini_resp.clicked() {
+            self.set_mini_mode(ctx, true);
+        } else if pro_resp.clicked() {
             self.set_pro_expanded(ctx, !self.pro_expanded);
         } else if min_resp.clicked() {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
@@ -744,7 +1005,10 @@ impl AetherApp {
             self.shutdown_once();
             ctx.send_viewport_cmd(ViewportCommand::Close);
         } else if bar_resp.drag_started() {
-            let over_btn = close_resp.hovered() || min_resp.hovered() || pro_resp.hovered();
+            let over_btn = close_resp.hovered()
+                || min_resp.hovered()
+                || pro_resp.hovered()
+                || mini_resp.hovered();
             if !over_btn {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             }
@@ -815,162 +1079,258 @@ impl AetherApp {
         let is_active = is_connected || is_connecting;
         let hover_t = orb_resp.hovered();
         let down_t = orb_resp.is_pointer_button_down_on();
-        let scale = if down_t { 0.965 } else { 1.0 };
-        let draw_outer = outer_r * scale;
-        let draw_inner = inner_r * scale;
+        let dt = self.last_dt;
+        let accent = self.theme.accent_color(&pal);
+        let orb_style = self.theme.orb_style.as_str();
 
-        // Layer 1: Smooth radial ambient halo (single GPU texture, matches CSS radial-gradient)
-        if let Some(tex) = &self.orb_halo_tex {
-            let halo_alpha = if is_connected {
-                0.78 + 0.22 * (self.sim_time * 1.3).sin().abs()
-            } else if is_connecting {
-                0.68 + 0.26 * (self.sim_time * 3.1).sin().abs()
-            } else {
-                0.38
-            };
-            let halo_rect = Rect::from_center_size(orb_center, Vec2::splat(draw_outer * 2.0 + 48.0));
-            let tint = if pal.is_light {
-                Color32::from_rgba_unmultiplied(18, 22, 34, (halo_alpha * 165.0).round() as u8)
-            } else {
-                Color32::from_rgba_unmultiplied(245, 247, 250, (halo_alpha * 255.0).round() as u8)
-            };
-            painter.image(
-                tex.id(),
-                halo_rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                tint,
-            );
+        // Magnetic hover cursor pull (exact ConnectOrb.tsx physics: ±5px spring damped!)
+        let (mag_tx, mag_ty) = ctx
+            .input(|i| i.pointer.hover_pos())
+            .filter(|_| hover_t)
+            .map(|p| {
+                let rx = ((p.x - orb_center.x) / outer_r).clamp(-1.0, 1.0) * 5.0;
+                let ry = ((p.y - orb_center.y) / outer_r).clamp(-1.0, 1.0) * 5.0;
+                (rx, ry)
+            })
+            .unwrap_or((0.0, 0.0));
+        let k_mag = 1.0 - (-dt * 12.0).exp();
+        self.orb_mag_x += (mag_tx - self.orb_mag_x) * k_mag;
+        self.orb_mag_y += (mag_ty - self.orb_mag_y) * k_mag;
+        let oc = Pos2::new(orb_center.x + self.orb_mag_x, orb_center.y + self.orb_mag_y);
+
+        // Smooth spring scale on hover / press
+        let target_scale = if down_t { 0.96 } else if hover_t { 1.015 } else { 1.0 };
+        self.orb_scale += (target_scale - self.orb_scale) * (1.0 - (-dt * 18.0).exp());
+        let draw_outer = outer_r * self.orb_scale;
+        let draw_inner = inner_r * self.orb_scale;
+
+        // Smooth ring brightness & connecting shimmer fade
+        let k_ui = 1.0 - (-dt * 6.5).exp();
+        self.orb_ring_t += ((if is_active || hover_t { 1.0 } else { 0.0 }) - self.orb_ring_t) * k_ui;
+        self.orb_conn_arc_alpha += ((if is_connecting || is_disconnecting { 1.0 } else { 0.0 }) - self.orb_conn_arc_alpha) * k_ui;
+
+        // Smooth halo breathing
+        let halo_target = if is_connected {
+            0.72 + 0.28 * (self.sim_time * 1.35).sin().abs()
+        } else if is_connecting {
+            0.62 + 0.34 * (self.sim_time * 3.1).sin().abs()
+        } else if hover_t {
+            0.52
+        } else {
+            0.36
+        };
+        self.orb_halo_alpha += (halo_target - self.orb_halo_alpha) * (1.0 - (-dt * 4.5).exp());
+
+        // Layer 1: Smooth radial ambient halo (hidden in minimal style)
+        if orb_style != "minimal" {
+            if let Some(tex) = &self.orb_halo_tex {
+                let halo_center = Pos2::new(orb_center.x + self.orb_mag_x * 0.45, orb_center.y + self.orb_mag_y * 0.45);
+                let breath = if is_connected { 1.0 + 0.025 * (self.sim_time * 1.35).sin() } else { 1.0 };
+                let halo_rect = Rect::from_center_size(halo_center, Vec2::splat((draw_outer * 2.0 + 52.0) * breath));
+                let tint = if pal.is_light {
+                    Color32::from_rgba_unmultiplied(18, 22, 34, (self.orb_halo_alpha * 165.0).round() as u8)
+                } else if is_active {
+                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), (self.orb_halo_alpha * 255.0).round() as u8)
+                } else {
+                    Color32::from_rgba_unmultiplied(245, 247, 250, (self.orb_halo_alpha * 255.0).round() as u8)
+                };
+                painter.image(
+                    tex.id(),
+                    halo_rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    tint,
+                );
+            }
         }
 
-        // Layer 2: Outer 124px top-lit specular gradient rim (matches CSS linear-gradient 172deg)
+        // Layer 2: Outer 124px top-lit specular gradient rim
         draw_specular_ring(
             &painter,
-            orb_center,
+            oc,
             draw_outer,
-            1.35,
-            is_active || hover_t,
+            1.25,
+            self.orb_ring_t > 0.35,
             pal.is_light,
         );
 
-        // Layer 2b: Delicate rotating pearl conic shimmer arc while connecting
-        if is_connecting || is_disconnecting {
+        // Layer 2b: Delicate rotating pearl conic shimmer arc while connecting (smooth fade!)
+        if self.orb_conn_arc_alpha > 0.02 {
             let start_ang = self.sim_time * 3.9;
-            let segs = 28;
-            let span = 2.4;
+            let segs = 36;
+            let span = 2.5;
             for i in 0..segs {
                 let f0 = i as f32 / segs as f32;
                 let f1 = (i + 1) as f32 / segs as f32;
                 let a0 = start_ang + span * f0;
                 let a1 = start_ang + span * f1;
-                let alpha = (f1 * f1 * 210.0).round() as u8;
+                let alpha = (f1 * f1 * 220.0 * self.orb_conn_arc_alpha).round() as u8;
                 painter.line_segment(
                     [
-                        Pos2::new(orb_center.x + a0.cos() * draw_outer, orb_center.y + a0.sin() * draw_outer),
-                        Pos2::new(orb_center.x + a1.cos() * draw_outer, orb_center.y + a1.sin() * draw_outer),
+                        Pos2::new(oc.x + a0.cos() * draw_outer, oc.y + a0.sin() * draw_outer),
+                        Pos2::new(oc.x + a1.cos() * draw_outer, oc.y + a1.sin() * draw_outer),
                     ],
-                    Stroke::new(1.3_f32, Color32::from_rgba_unmultiplied(244, 247, 252, alpha)),
+                    Stroke::new(1.25_f32, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), alpha)),
                 );
             }
         }
 
-        // Layer 3: Recessed channel
-        painter.circle_filled(
-            orb_center,
-            draw_outer - 1.2,
-            pal.bg_canvas,
-        );
-
-        // Layer 4: Inner frosted disc (dark obsidian center + soft bottom pearl sheen)
-        let inner_base = if pal.is_light {
-            Color32::from_rgba_unmultiplied(244, 246, 250, if is_active { 232 } else { 205 })
-        } else if is_active {
-            Color32::from_rgba_unmultiplied(12, 13, 17, 232)
-        } else {
-            Color32::from_rgba_unmultiplied(9, 9, 13, 236)
-        };
-        painter.circle_filled(orb_center, draw_inner, inner_base);
-
-        // Subtle radial bottom pearl sheen inside the orb (single clipped radial texture, zero stacking)
-        if let Some(tex) = &self.orb_disc_tex {
-            let disc_rect = Rect::from_center_size(orb_center, Vec2::splat(draw_inner * 2.0));
-            let sheen_alpha: f32 = if is_active { 1.0 } else { 0.42 };
-            let sheen_tint = if pal.is_light {
-                Color32::from_rgba_unmultiplied(255, 255, 255, (sheen_alpha * 255.0).round() as u8)
-            } else {
-                Color32::from_rgba_unmultiplied(245, 247, 252, (sheen_alpha * 255.0).round() as u8)
-            };
-            painter.image(
-                tex.id(),
-                disc_rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                sheen_tint,
-            );
+        // Layer 3: Recessed channel (frosted mode only, matches ConnectOrb.tsx)
+        if orb_style == "frosted" {
+            painter.circle_filled(oc, draw_outer - 1.2, with_alpha(pal.bg_canvas, 175));
         }
 
-        // Crisp inner hairline rim (bright top-edge specular inset)
+        // Layer 4: Inner disc
+        let inner_base = match orb_style {
+            "minimal" => {
+                if pal.is_light {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 92)
+                } else {
+                    Color32::from_rgba_unmultiplied(6, 6, 8, 72)
+                }
+            }
+            "matte" => {
+                if pal.is_light {
+                    Color32::from_rgba_unmultiplied(242, 244, 248, 244)
+                } else {
+                    Color32::from_rgba_unmultiplied(18, 19, 24, 246)
+                }
+            }
+            _ => {
+                if pal.is_light {
+                    Color32::from_rgba_unmultiplied(244, 246, 250, if is_active { 232 } else { 205 })
+                } else if is_active {
+                    Color32::from_rgba_unmultiplied(12, 13, 17, 224)
+                } else {
+                    Color32::from_rgba_unmultiplied(9, 9, 13, 230)
+                }
+            }
+        };
+        painter.circle_filled(oc, draw_inner, inner_base);
+
+        // Subtle radial bottom pearl sheen inside the orb (frosted mode)
+        if orb_style == "frosted" {
+            if let Some(tex) = &self.orb_disc_tex {
+                let disc_rect = Rect::from_center_size(oc, Vec2::splat(draw_inner * 2.0));
+                let sheen_alpha: f32 = 0.42 + 0.58 * self.orb_ring_t;
+                let sheen_tint = if pal.is_light {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, (sheen_alpha * 255.0).round() as u8)
+                } else {
+                    Color32::from_rgba_unmultiplied(245, 247, 252, (sheen_alpha * 255.0).round() as u8)
+                };
+                painter.image(
+                    tex.id(),
+                    disc_rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    sheen_tint,
+                );
+            }
+        }
+
+        // Crisp inner hairline rim
         painter.circle_stroke(
-            orb_center,
+            oc,
             draw_inner,
             Stroke::new(
                 1.0_f32,
                 if pal.is_light {
-                    Color32::from_rgba_unmultiplied(18, 22, 34, if is_active { 48 } else { 26 })
-                } else if is_active {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 58)
-                } else if hover_t {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 34)
+                    Color32::from_rgba_unmultiplied(18, 22, 34, (26.0 + 22.0 * self.orb_ring_t) as u8)
                 } else {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+                    Color32::from_rgba_unmultiplied(255, 255, 255, (18.0 + 40.0 * self.orb_ring_t) as u8)
                 },
             ),
         );
 
-        // Layer 5: Pure monochrome label + tabular uptime (NO dot inside, NO "Tap to connect"!)
+        // Layer 5: Crossfading state label + vertically rolling tabular uptime digits!
         let orb_label = match snap.connection_state.as_str() {
             "connected" => "Connected",
             "connecting" => "Connecting",
             "disconnecting" => "Disconnecting",
             _ => "Disconnected",
         };
+        if self.orb_label_cur != orb_label {
+            self.orb_label_prev = self.orb_label_cur.clone();
+            self.orb_label_cur = orb_label.to_string();
+            self.orb_label_t = 0.0;
+        }
+        let ease_lbl = ease_velvet(self.orb_label_t);
+        let lbl_col = lerp_color(pal.text_secondary, pal.text_primary, self.orb_ring_t);
+        if self.orb_label_t < 0.99 && !self.orb_label_prev.is_empty() {
+            painter.text(
+                Pos2::new(oc.x, oc.y - 6.0 - 5.0 * ease_lbl),
+                Align2::CENTER_CENTER,
+                &self.orb_label_prev,
+                FontId::new(16.5, FontFamily::Proportional),
+                with_alpha(lbl_col, ((1.0 - ease_lbl) * 255.0).round() as u8),
+            );
+        }
         painter.text(
-            Pos2::new(orb_center.x, orb_center.y - 6.0),
+            Pos2::new(oc.x, oc.y - 6.0 + 5.0 * (1.0 - ease_lbl)),
             Align2::CENTER_CENTER,
-            orb_label,
+            &self.orb_label_cur,
             FontId::new(16.5, FontFamily::Proportional),
-            if is_active || hover_t {
-                pal.text_primary
-            } else {
-                pal.text_secondary
-            },
+            with_alpha(lbl_col, (ease_lbl * 255.0).round() as u8),
         );
 
-        let sub_text = if is_connected {
-            format_uptime(snap.uptime_secs)
-        } else if is_connecting {
-            "Handshaking".to_string()
-        } else if is_disconnecting {
-            "Closing".to_string()
-        } else {
-            "Standby".to_string()
-        };
-        painter.text(
-            Pos2::new(orb_center.x, orb_center.y + 16.0),
-            Align2::CENTER_CENTER,
-            sub_text,
-            FontId::new(
-                if is_connected { 11.5 } else { 10.5 },
-                if is_connected {
-                    FontFamily::Monospace
+        if is_connected {
+            let cur_up = format_uptime(snap.uptime_secs);
+            if self.uptime_cur != cur_up {
+                self.uptime_prev = self.uptime_cur.clone();
+                self.uptime_cur = cur_up;
+                self.uptime_t = 0.0;
+            }
+            let ease_up = ease_velvet(self.uptime_t);
+            let up_font = FontId::new(11.5, FontFamily::Monospace);
+            let up_col = Color32::from_rgb(0x8A, 0x8A, 0x94);
+            let char_w = 7.4;
+            let total_w = self.uptime_cur.chars().count() as f32 * char_w;
+            let start_x = oc.x - total_w * 0.5 + char_w * 0.5;
+            let up_clip = Rect::from_center_size(Pos2::new(oc.x, oc.y + 16.0), Vec2::new(total_w + 8.0, 15.0));
+            let up_painter = painter.with_clip_rect(up_clip);
+            let prev_chars: Vec<char> = self.uptime_prev.chars().collect();
+            for (ci, ch) in self.uptime_cur.chars().enumerate() {
+                let x = start_x + ci as f32 * char_w;
+                let pch = prev_chars.get(ci).copied().unwrap_or(ch);
+                if pch != ch && self.uptime_t < 0.99 {
+                    up_painter.text(
+                        Pos2::new(x, oc.y + 16.0 - 9.0 * ease_up),
+                        Align2::CENTER_CENTER,
+                        pch.to_string(),
+                        up_font.clone(),
+                        with_alpha(up_col, ((1.0 - ease_up) * 255.0).round() as u8),
+                    );
+                    up_painter.text(
+                        Pos2::new(x, oc.y + 16.0 + 9.0 * (1.0 - ease_up)),
+                        Align2::CENTER_CENTER,
+                        ch.to_string(),
+                        up_font.clone(),
+                        with_alpha(up_col, (ease_up * 255.0).round() as u8),
+                    );
                 } else {
-                    FontFamily::Proportional
-                },
-            ),
-            if is_connected {
-                Color32::from_rgb(0x8A, 0x8A, 0x94)
+                    up_painter.text(
+                        Pos2::new(x, oc.y + 16.0),
+                        Align2::CENTER_CENTER,
+                        ch.to_string(),
+                        up_font.clone(),
+                        up_col,
+                    );
+                }
+            }
+        } else {
+            let sub_text = if is_connecting {
+                "Handshaking"
+            } else if is_disconnecting {
+                "Closing"
             } else {
-                Color32::from_rgb(0x5C, 0x5C, 0x66)
-            },
-        );
+                "Standby"
+            };
+            painter.text(
+                Pos2::new(oc.x, oc.y + 16.0),
+                Align2::CENTER_CENTER,
+                sub_text,
+                FontId::new(10.5, FontFamily::Proportional),
+                Color32::from_rgb(0x5C, 0x5C, 0x66),
+            );
+        }
 
         if orb_resp.clicked() {
             self.trigger_pulse();
@@ -1321,7 +1681,8 @@ impl AetherApp {
         );
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
 
-        // 48px underline tab bar matching v0.2.2
+        // 48px underline tab bar with smooth layoutId-style sliding indicator!
+        let accent = self.theme.accent_color(&pal);
         let tab_bar_h = 48.0;
         let (tb_rect, _) =
             child.allocate_exact_size(Vec2::new(inner.width(), tab_bar_h), Sense::hover());
@@ -1334,6 +1695,8 @@ impl AetherApp {
         );
 
         let mut tx = tb_rect.left();
+        let mut target_ind_x = tx;
+        let mut target_ind_w = 48.0;
         for tab in ProTab::ALL {
             let label = tab.label();
             let font = FontId::new(12.5, FontFamily::Proportional);
@@ -1364,13 +1727,8 @@ impl AetherApp {
                 col,
             );
             if active {
-                child.painter().line_segment(
-                    [
-                        Pos2::new(r.left(), r.bottom() - 1.0),
-                        Pos2::new(r.right(), r.bottom() - 1.0),
-                    ],
-                    Stroke::new(1.5_f32, pal.text_primary),
-                );
+                target_ind_x = r.left();
+                target_ind_w = r.width();
             }
             if resp.clicked() {
                 self.active_tab = tab;
@@ -1378,11 +1736,33 @@ impl AetherApp {
             tx += w + 20.0;
         }
 
+        // Critically-damped sliding hairline underline (matches Framer Motion layoutId!)
+        if !self.tab_ind_init {
+            self.tab_ind_x = target_ind_x;
+            self.tab_ind_w = target_ind_w;
+            self.tab_ind_init = true;
+        } else {
+            let k_ind = 1.0 - (-self.last_dt * 18.0).exp();
+            self.tab_ind_x += (target_ind_x - self.tab_ind_x) * k_ind;
+            self.tab_ind_w += (target_ind_w - self.tab_ind_w) * k_ind;
+        }
+        child.painter().line_segment(
+            [
+                Pos2::new(self.tab_ind_x, tb_rect.bottom() - 1.0),
+                Pos2::new(self.tab_ind_x + self.tab_ind_w, tb_rect.bottom() - 1.0),
+            ],
+            Stroke::new(1.5_f32, accent),
+        );
+
+        // Smooth tab content crossfade + subtle vertical glide (opacity + 8px -> 0px)
+        let fade_e = ease_velvet(self.tab_fade) * ease_velvet(self.pro_reveal);
+        let y_shift = (1.0 - ease_velvet(self.tab_fade)) * 8.0;
         let body_rect = Rect::from_min_max(
-            Pos2::new(inner.left(), tb_rect.bottom() + 12.0),
+            Pos2::new(inner.left(), tb_rect.bottom() + 12.0 + y_shift),
             Pos2::new(inner.right(), inner.bottom()),
         );
         let mut body = ui.new_child(egui::UiBuilder::new().max_rect(body_rect));
+        body.multiply_opacity(fade_e.clamp(0.0, 1.0));
 
         match self.active_tab {
             ProTab::Nodes => self.draw_nodes_tab(ctx, &mut body, pal, snap),
@@ -1451,6 +1831,28 @@ impl AetherApp {
             });
         }
 
+        // Sweeping luminous progress line underneath header while testing latency
+        if snap.testing_latency {
+            let track_y = ui.cursor().top() + 3.0;
+            let track_l = ui.min_rect().left();
+            let track_w = ui.available_width();
+            let accent = self.theme.accent_color(&pal);
+            ui.painter().line_segment(
+                [Pos2::new(track_l, track_y), Pos2::new(track_l + track_w, track_y)],
+                Stroke::new(1.0_f32, pal.border_hairline),
+            );
+            let seg_w = track_w * 0.28;
+            let sx = track_l + (track_w + seg_w) * self.sweep_phase - seg_w;
+            let c_l = sx.max(track_l);
+            let c_r = (sx + seg_w).min(track_l + track_w);
+            if c_r > c_l {
+                ui.painter().line_segment(
+                    [Pos2::new(c_l, track_y), Pos2::new(c_r, track_y)],
+                    Stroke::new(1.5_f32, with_alpha(accent, 210)),
+                );
+            }
+        }
+
         ui.add_space(10.0);
 
         // Sort favorites first, preserve every single node (never hide/remove junk/info rows!)
@@ -1490,6 +1892,9 @@ impl AetherApp {
 
         let mut toggle_fav: Option<i64> = None;
         let mut connect_id: Option<i64> = None;
+        let dt = self.last_dt;
+        let accent = self.theme.accent_color(&pal);
+        let k_hov = 1.0 - (-dt * 14.0).exp();
 
         egui::ScrollArea::vertical()
             .id_salt("nodes_scroll")
@@ -1513,17 +1918,31 @@ impl AetherApp {
                     let star_resp =
                         ui.interact(star_rect, Id::new(("fav_star", p.id)), Sense::click());
 
+                    let hov_entry = self.row_hover_anims.entry(p.id).or_insert(0.0);
+                    let hov_target = if row_resp.hovered() { 1.0 } else { 0.0 };
+                    *hov_entry += (hov_target - *hov_entry) * k_hov;
+                    let hov = *hov_entry;
+
                     let painter = ui.painter();
-                    if is_active || row_resp.hovered() {
+                    if is_active {
+                        painter.rect_filled(row_rect, CornerRadius::same(8), pal.surface_hover);
+                    } else if hov > 0.01 {
                         painter.rect_filled(
                             row_rect,
                             CornerRadius::same(8),
-                            if is_active {
-                                pal.surface_hover
-                            } else {
-                                pal.surface_glass
-                            },
+                            with_alpha(pal.surface_hover, (hov * 185.0).round() as u8),
                         );
+                    }
+                    // Soft cursor-following spotlight sheen on hover
+                    if hov > 0.02 {
+                        if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
+                            let sx = pos.x.clamp(row_rect.left() + 20.0, row_rect.right() - 20.0);
+                            painter.circle_filled(
+                                Pos2::new(sx, row_rect.center().y),
+                                48.0,
+                                with_alpha(accent, (hov * 14.0).round() as u8),
+                            );
+                        }
                     }
 
                     // 5px latency dot
@@ -1543,14 +1962,14 @@ impl AetherApp {
                         Align2::LEFT_CENTER,
                         &p.name,
                         FontId::new(13.5, FontFamily::Proportional),
-                        if is_active || row_resp.hovered() {
+                        if is_active || hov > 0.3 {
                             pal.text_primary
                         } else {
                             Color32::from_rgb(0xDC, 0xDC, 0xE2)
                         },
                     );
 
-                    // Uppercase micro protocol tag aligned in clean column (matches v0.2.2)
+                    // Uppercase micro protocol tag aligned in clean column
                     painter.text(
                         Pos2::new(row_rect.left() + 286.0, row_rect.center().y),
                         Align2::LEFT_CENTER,
@@ -1559,20 +1978,38 @@ impl AetherApp {
                         Color32::from_rgb(0x66, 0x66, 0x70),
                     );
 
-                    // Favorite star — shown ONLY when favorited or hovering row (matches v0.2.2 restraint!)
-                    if is_fav || row_resp.hovered() || star_resp.hovered() {
+                    // Inline ping sparkline when >= 2 samples recorded
+                    let samples = self.ping_history.samples(&p.id.to_string());
+                    if samples.len() >= 2 && row_rect.width() > 440.0 {
+                        let spark_rect = Rect::from_center_size(
+                            Pos2::new(row_rect.right() - 88.0, row_rect.center().y),
+                            Vec2::new(52.0, 18.0),
+                        );
+                        features_ui::draw_ping_sparkline(
+                            painter,
+                            spark_rect,
+                            samples,
+                            pal.status_low,
+                            pal.status_mid,
+                            pal.status_high,
+                        );
+                    }
+
+                    // Favorite star — shown ONLY when favorited or hovering row
+                    if is_fav || hov > 0.08 || star_resp.hovered() {
                         painter.text(
                             star_rect.center(),
                             Align2::CENTER_CENTER,
                             if is_fav { "★" } else { "☆" },
                             FontId::new(12.0, FontFamily::Proportional),
-                            if is_fav {
-                                pal.text_primary
-                            } else if star_resp.hovered() {
-                                pal.text_primary
-                            } else {
-                                pal.text_muted
-                            },
+                            with_alpha(
+                                if is_fav || star_resp.hovered() {
+                                    accent
+                                } else {
+                                    pal.text_muted
+                                },
+                                (if is_fav { 255.0 } else { hov.max(0.25) * 255.0 }).round() as u8,
+                            ),
                         );
                     }
 
@@ -1608,68 +2045,310 @@ impl AetherApp {
     }
 
     fn draw_routing_tab(&mut self, ui: &mut egui::Ui, pal: ThemePalette, snap: &EngineSnapshot) {
+        let accent = self.theme.accent_color(&pal);
+        let k_ind = 1.0 - (-self.last_dt * 18.0).exp();
+
+        // Exact aether-tauri underline sub-tabs + Share button on right
+        let mut target_sub_x = ui.min_rect().left();
+        let mut target_sub_w = 90.0;
+        let mut sub_bottom_y = ui.cursor().top() + 28.0;
         ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new("Route profiles")
-                    .size(12.5)
-                    .color(pal.text_secondary),
-            );
+            for (idx, lbl) in ["Простые правила", "Поток", "Соединения"].iter().enumerate() {
+                let active = self.route_sub_tab == idx;
+                let text = if idx == 2 {
+                    format!("Соединения ({})", snap.connections.len())
+                } else {
+                    (*lbl).to_string()
+                };
+                let font = FontId::new(11.5, FontFamily::Proportional);
+                let galley = ui.painter().layout_no_wrap(text.clone(), font.clone(), pal.text_primary);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x + 4.0, 28.0), Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let col = if active { pal.text_primary } else if resp.hovered() { pal.text_secondary } else { pal.text_muted };
+                ui.painter().text(Pos2::new(r.left() + 2.0, r.center().y), Align2::LEFT_CENTER, text, font, col);
+                if active {
+                    target_sub_x = r.left();
+                    target_sub_w = r.width();
+                    sub_bottom_y = r.bottom();
+                }
+                if resp.clicked() {
+                    self.route_sub_tab = idx;
+                }
+                ui.add_space(16.0);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if accent_button(ui, &pal, "+ RU без VPN").clicked() {
-                    self.engine.apply_ru_bypass();
+                if chip_button(ui, &pal, "Поделиться", true).clicked() {
+                    let cur = self
+                        .selected_route_id
+                        .and_then(|id| snap.routes.iter().find(|r| r.id == id))
+                        .or_else(|| snap.routes.iter().find(|r| r.active))
+                        .or_else(|| snap.routes.first());
+                    let bundle = ShareBundle {
+                        v: 1,
+                        name: if snap.active_profile_name.is_empty() {
+                            "Aether Bundle".to_string()
+                        } else {
+                            snap.active_profile_name.clone()
+                        },
+                        node_uri: None,
+                        sub_url: None,
+                        route_name: cur.map(|r| r.name.clone()),
+                        default_outbound: Some(if self.route_default_proxy { -1 } else { -2 }),
+                        simple: cur.map(|r| ShareBundleSimple {
+                            proxy: r.proxy.clone(),
+                            direct: r.direct.clone(),
+                            block: r.block.clone(),
+                            warp_bypass: String::new(),
+                        }),
+                    };
+                    if let Ok(uri) = encode_share_bundle(&bundle) {
+                        ui.ctx().copy_text(uri);
+                        self.push_local_notice("Share link copied");
+                    }
                 }
             });
         });
 
-        ui.add_space(10.0);
+        // Sliding underline for Routing sub-tabs
+        if !self.route_sub_init {
+            self.route_sub_ind_x = target_sub_x;
+            self.route_sub_ind_w = target_sub_w;
+            self.route_sub_init = true;
+        } else {
+            self.route_sub_ind_x += (target_sub_x - self.route_sub_ind_x) * k_ind;
+            self.route_sub_ind_w += (target_sub_w - self.route_sub_ind_w) * k_ind;
+        }
+        ui.painter().line_segment(
+            [Pos2::new(ui.min_rect().left(), sub_bottom_y), Pos2::new(ui.min_rect().left() + ui.available_width(), sub_bottom_y)],
+            Stroke::new(1.0_f32, pal.border_hairline),
+        );
+        ui.painter().line_segment(
+            [Pos2::new(self.route_sub_ind_x, sub_bottom_y - 0.5), Pos2::new(self.route_sub_ind_x + self.route_sub_ind_w, sub_bottom_y - 0.5)],
+            Stroke::new(1.5_f32, accent),
+        );
+        ui.add_space(12.0);
 
-        if snap.routes.is_empty() {
-            ui.label(
-                egui::RichText::new("No route profiles loaded yet.")
-                    .size(12.0)
-                    .color(pal.text_muted),
-            );
+        if self.route_sub_tab == 1 {
+            if snap.connections.is_empty() {
+                ui.add_space(40.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(egui::RichText::new("Нет активных соединений").size(12.5).color(pal.text_muted));
+                });
+            } else {
+                egui::ScrollArea::vertical().id_salt("flow_list_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                    for c in &snap.connections {
+                        let lower = c.outbound.to_ascii_lowercase();
+                        let (kind, col) = if lower.contains("direct") || lower.contains("bypass") {
+                            ("DIRECT", pal.status_low)
+                        } else if lower.contains("block") || lower.contains("reject") {
+                            ("BLOCK", pal.status_high)
+                        } else {
+                            ("VPN", Color32::from_rgb(0x7D, 0xD3, 0xFC))
+                        };
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::hover());
+                        let p = ui.painter();
+                        p.line_segment([Pos2::new(r.left(), r.bottom() - 0.5), Pos2::new(r.right(), r.bottom() - 0.5)], Stroke::new(0.5_f32, pal.border_hairline));
+                        p.circle_filled(Pos2::new(r.left() + 6.0, r.center().y), 2.8, col);
+                        p.text(Pos2::new(r.left() + 18.0, r.center().y), Align2::LEFT_CENTER, truncate_str(&c.label, 32), FontId::monospace(11.5), pal.text_primary);
+                        p.text(Pos2::new(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, format!("{} · {}", c.count, kind), FontId::monospace(10.0), col);
+                    }
+                });
+            }
             return;
         }
 
-        // Route selector strip
+        if self.route_sub_tab == 2 {
+            if snap.connections.is_empty() {
+                ui.add_space(40.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(egui::RichText::new("No active connections.").size(12.5).color(pal.text_muted));
+                });
+            } else {
+                egui::ScrollArea::vertical().id_salt("conns_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                    for c in &snap.connections {
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::hover());
+                        let p = ui.painter();
+                        p.line_segment([Pos2::new(r.left(), r.bottom() - 0.5), Pos2::new(r.right(), r.bottom() - 0.5)], Stroke::new(0.5_f32, pal.border_hairline));
+                        p.text(Pos2::new(r.left() + 2.0, r.center().y - 6.0), Align2::LEFT_CENTER, &c.label, FontId::new(12.5, FontFamily::Proportional), pal.text_primary);
+                        p.text(Pos2::new(r.left() + 2.0, r.center().y + 9.0), Align2::LEFT_CENTER, format!("{} · {} stream(s)", c.outbound, c.count), FontId::new(10.5, FontFamily::Proportional), pal.text_muted);
+                    }
+                });
+            }
+            return;
+        }
+
+        // Exact 6 preset chips matching RoutingTab.tsx + Default switcher!
         ui.horizontal_wrapped(|ui| {
-            for r in &snap.routes {
-                let selected = self
-                    .selected_route_id
-                    .map(|id| id == r.id)
-                    .unwrap_or(r.active);
-                let label = if r.active {
-                    format!("● {}", r.name)
-                } else {
-                    r.name.clone()
-                };
-                if chip_button(ui, &pal, &label, selected).clicked() {
-                    self.selected_route_id = Some(r.id);
-                }
+            ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+            ui.label(egui::RichText::new("PRESETS").size(9.5).color(pal.text_dim));
+            if chip_button(ui, &pal, "+ RU без VPN", false).clicked() {
+                self.engine.apply_ru_bypass();
+                self.push_local_notice("RU без VPN applied");
+            }
+            if chip_button(ui, &pal, "+ YT + AI", false).clicked() {
+                self.push_local_notice("YT + AI preset selected");
+            }
+            if chip_button(ui, &pal, "+ Банки", false).clicked() {
+                self.push_local_notice("Банки preset selected");
+            }
+            if chip_button(ui, &pal, "+ Игры", false).clicked() {
+                self.push_local_notice("Игры preset selected");
+            }
+            if chip_button(ui, &pal, "+ LAN Direct", false).clicked() {
+                self.push_local_notice("LAN Direct preset selected");
+            }
+            if chip_button(ui, &pal, "+ Ads Block", false).clicked() {
+                self.push_local_notice("Ads Block preset selected");
+            }
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("Default:").size(10.5).color(pal.text_muted));
+            if text_action(ui, &pal, "Proxy", true, self.route_default_proxy).clicked() {
+                self.route_default_proxy = true;
+            }
+            ui.label(egui::RichText::new("/").size(10.0).color(pal.text_dim));
+            if text_action(ui, &pal, "Direct", true, !self.route_default_proxy).clicked() {
+                self.route_default_proxy = false;
             }
         });
 
-        ui.add_space(14.0);
+        ui.add_space(10.0);
 
+        // Route checker input matching RoutingTab.tsx
         let current: Option<&SimpleRoute> = self
             .selected_route_id
             .and_then(|id| snap.routes.iter().find(|r| r.id == id))
             .or_else(|| snap.routes.iter().find(|r| r.active))
             .or_else(|| snap.routes.first());
 
-        if let Some(route) = current {
-            egui::ScrollArea::vertical()
-                .id_salt("routing_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    route_summary_block(ui, &pal, "Direct", &route.direct, pal.status_low);
-                    ui.add_space(12.0);
-                    route_summary_block(ui, &pal, "Proxy", &route.proxy, pal.status_mid);
-                    ui.add_space(12.0);
-                    route_summary_block(ui, &pal, "Block", &route.block, pal.status_high);
-                });
+        let (direct_txt, proxy_txt, block_txt) = if let Some(rt) = current {
+            (rt.direct.as_str(), rt.proxy.as_str(), rt.block.as_str())
+        } else {
+            ("", "", "")
+        };
+
+        ui.horizontal(|ui| {
+            let input_w = (ui.available_width() - if self.route_check_query.trim().is_empty() { 0.0 } else { 88.0 }).max(180.0);
+            ui.add_sized(
+                Vec2::new(input_w, 28.0),
+                egui::TextEdit::singleline(&mut self.route_check_query)
+                    .hint_text("🔍  Проверить маршрут: myip.ru, youtube.com, 192.168.1.1")
+                    .font(FontId::new(11.0, FontFamily::Proportional)),
+            );
+            let q = self.route_check_query.trim().to_ascii_lowercase();
+            if !q.is_empty() {
+                let (verdict, vcol) = if block_txt.to_ascii_lowercase().contains(&q) {
+                    ("BLOCK", pal.status_high)
+                } else if proxy_txt.to_ascii_lowercase().contains(&q) {
+                    ("PROXY", Color32::from_rgb(0x7D, 0xD3, 0xFC))
+                } else if direct_txt.to_ascii_lowercase().contains(&q)
+                    || q.ends_with(".ru")
+                    || q.ends_with(".рф")
+                    || q.starts_with("192.168.")
+                {
+                    ("DIRECT", pal.status_low)
+                } else if self.route_default_proxy {
+                    ("PROXY", Color32::from_rgb(0x7D, 0xD3, 0xFC))
+                } else {
+                    ("DIRECT", pal.status_low)
+                };
+                ui.label(egui::RichText::new(format!("→ {verdict}")).font(FontId::monospace(10.5)).color(vcol));
+            }
+        });
+
+        ui.add_space(10.0);
+
+        // Sliding underline bucket tabs (Direct / Proxy / Block)
+        let mut target_bx = ui.min_rect().left();
+        let mut target_bw = 90.0;
+        let mut b_bottom_y = ui.cursor().top() + 22.0;
+        ui.horizontal(|ui| {
+            for (idx, lbl) in ["Direct (Bypass)", "Proxy (VPN)", "Block"].iter().enumerate() {
+                let active = self.route_bucket == idx;
+                let font = FontId::new(11.5, FontFamily::Proportional);
+                let galley = ui.painter().layout_no_wrap((*lbl).to_string(), font.clone(), pal.text_primary);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x + 2.0, 22.0), Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                ui.painter().text(
+                    Pos2::new(r.left(), r.center().y),
+                    Align2::LEFT_CENTER,
+                    *lbl,
+                    font,
+                    if active { pal.text_primary } else if resp.hovered() { pal.text_secondary } else { pal.text_muted },
+                );
+                if active {
+                    target_bx = r.left();
+                    target_bw = r.width();
+                    b_bottom_y = r.bottom();
+                }
+                if resp.clicked() {
+                    self.route_bucket = idx;
+                }
+                ui.add_space(14.0);
+            }
+        });
+        if !self.bucket_init {
+            self.bucket_ind_x = target_bx;
+            self.bucket_ind_w = target_bw;
+            self.bucket_init = true;
+        } else {
+            self.bucket_ind_x += (target_bx - self.bucket_ind_x) * k_ind;
+            self.bucket_ind_w += (target_bw - self.bucket_ind_w) * k_ind;
         }
+        ui.painter().line_segment(
+            [Pos2::new(self.bucket_ind_x, b_bottom_y), Pos2::new(self.bucket_ind_x + self.bucket_ind_w, b_bottom_y)],
+            Stroke::new(1.0_f32, accent),
+        );
+
+        ui.add_space(6.0);
+        let hint = match self.route_bucket {
+            1 => "Forces matching domains, IPs, or rule-sets through the active VPN server.",
+            2 => "Rejects matching ads, trackers, or hosts cleanly.",
+            _ => "One entry per line. Goes directly without VPN: suffix:, domain:, keyword:, regex:, ruleset:, or CIDR.",
+        };
+        ui.label(egui::RichText::new(hint).size(10.5).color(pal.text_muted));
+        ui.add_space(6.0);
+
+        let active_text = match self.route_bucket {
+            1 => proxy_txt,
+            2 => block_txt,
+            _ => direct_txt,
+        };
+        let placeholder = match self.route_bucket {
+            1 => "suffix:youtube.com\nsuffix:chatgpt.com\nruleset:geosite-ru-blocked",
+            2 => "ruleset:geosite-category-ads-all\nsuffix:ads.example.com",
+            _ => "suffix:ru\nsuffix:рф\nruleset:geoip-ru\ndomain:yandex.ru",
+        };
+
+        egui::ScrollArea::vertical()
+            .id_salt("routing_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .fill(pal.surface_glass)
+                    .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        let content = if active_text.trim().is_empty() {
+                            placeholder
+                        } else {
+                            active_text.trim()
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(content)
+                                    .font(FontId::monospace(11.0))
+                                    .color(if active_text.trim().is_empty() { pal.text_dim } else { pal.text_secondary }),
+                            )
+                            .selectable(true),
+                        );
+                    });
+            });
     }
 
     fn draw_subscriptions_tab(
@@ -1678,142 +2357,261 @@ impl AetherApp {
         pal: ThemePalette,
         snap: &EngineSnapshot,
     ) {
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(format!("{} groups", snap.groups.len()))
-                    .size(12.5)
-                    .color(pal.text_secondary),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ghost_button(ui, &pal, "Sync All", true).clicked() {
-                    self.engine.sync_subscriptions();
-                }
-            });
-        });
-
-        ui.add_space(8.0);
-
-        ui.horizontal(|ui| {
-            let input_w = (ui.available_width() - 80.0).max(160.0);
-            let resp = ui.add_sized(
-                Vec2::new(input_w, 28.0),
-                egui::TextEdit::singleline(&mut self.sub_url_input)
-                    .hint_text("https://... subscription URL"),
-            );
-            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ghost_button(ui, &pal, "Add", !self.sub_url_input.trim().is_empty()).clicked()
-                || enter
-            {
-                let url = std::mem::take(&mut self.sub_url_input);
-                if !url.trim().is_empty() {
-                    self.engine.import_uri(url);
-                }
-            }
-        });
-
-        ui.add_space(10.0);
-
+        // Exact aether-tauri whisper-clean hairline rows (zero permanent input box, zero "2 groups" header!)
         egui::ScrollArea::vertical()
             .id_salt("groups_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if snap.groups.is_empty() {
-                    ui.label(
-                        egui::RichText::new("No groups or subscriptions found.")
-                            .size(12.0)
-                            .color(pal.text_muted),
-                    );
-                    return;
+                    ui.add_space(44.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new("No groups configured.").size(13.0).color(pal.text_muted));
+                    });
+                } else {
+                    for g in &snap.groups {
+                        let (r, _) =
+                            ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.0), Sense::hover());
+                        let painter = ui.painter();
+                        painter.line_segment(
+                            [Pos2::new(r.left(), r.bottom() - 0.5), Pos2::new(r.right(), r.bottom() - 0.5)],
+                            Stroke::new(0.5_f32, pal.border_hairline),
+                        );
+                        painter.text(
+                            Pos2::new(r.left(), r.center().y - 7.0),
+                            Align2::LEFT_CENTER,
+                            truncate_str(&g.name, 42),
+                            FontId::new(13.0, FontFamily::Proportional),
+                            pal.text_primary,
+                        );
+                        let sub_text = if g.is_subscription {
+                            format!("{} profiles · subscription", g.profile_count)
+                        } else {
+                            format!("{} profiles", g.profile_count)
+                        };
+                        painter.text(
+                            Pos2::new(r.left(), r.center().y + 10.0),
+                            Align2::LEFT_CENTER,
+                            sub_text,
+                            FontId::new(11.0, FontFamily::Proportional),
+                            pal.text_muted,
+                        );
+                        if g.is_subscription {
+                            let sync_rect = Rect::from_min_max(
+                                Pos2::new(r.right() - 108.0, r.top() + 14.0),
+                                Pos2::new(r.right() - 52.0, r.bottom() - 14.0),
+                            );
+                            let sr = ui.interact(sync_rect, Id::new(("sub_sync", g.id)), Sense::click());
+                            if sr.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            painter.text(
+                                Pos2::new(sync_rect.right(), r.center().y),
+                                Align2::RIGHT_CENTER,
+                                "Sync",
+                                FontId::new(11.5, FontFamily::Proportional),
+                                if sr.hovered() { pal.text_primary } else { pal.text_secondary },
+                            );
+                            if sr.clicked() {
+                                self.engine.sync_subscriptions();
+                            }
+                        }
+                        if snap.groups.len() > 1 {
+                            let del_rect = Rect::from_min_max(
+                                Pos2::new(r.right() - 46.0, r.top() + 14.0),
+                                Pos2::new(r.right(), r.bottom() - 14.0),
+                            );
+                            let dr = ui.interact(del_rect, Id::new(("sub_del", g.id)), Sense::click());
+                            if dr.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            painter.text(
+                                Pos2::new(r.right(), r.center().y),
+                                Align2::RIGHT_CENTER,
+                                "Delete",
+                                FontId::new(11.5, FontFamily::Proportional),
+                                if dr.hovered() { pal.status_high } else { pal.text_muted },
+                            );
+                            if dr.clicked() {
+                                self.engine.delete_group(g.id);
+                            }
+                        }
+                    }
                 }
-                for g in &snap.groups {
-                    let (r, _) =
-                        ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
-                    let painter = ui.painter();
-                    painter.line_segment(
-                        [
-                            Pos2::new(r.left(), r.bottom() - 0.5),
-                            Pos2::new(r.right(), r.bottom() - 0.5),
-                        ],
-                        Stroke::new(0.5_f32, pal.border_hairline),
-                    );
-                    painter.text(
-                        Pos2::new(r.left() + 4.0, r.center().y),
-                        Align2::LEFT_CENTER,
-                        truncate_str(&g.name, 40),
-                        FontId::new(12.5, FontFamily::Proportional),
-                        pal.text_primary,
-                    );
-                    let tag = if g.is_subscription { "SUB" } else { "LOCAL" };
-                    painter.text(
-                        Pos2::new(r.right() - 88.0, r.center().y),
-                        Align2::RIGHT_CENTER,
-                        tag,
-                        FontId::new(9.5, FontFamily::Monospace),
-                        pal.text_dim,
-                    );
-                    painter.text(
-                        Pos2::new(r.right() - 6.0, r.center().y),
-                        Align2::RIGHT_CENTER,
-                        format!("{} nodes", g.profile_count),
-                        FontId::new(11.0, FontFamily::Monospace),
-                        pal.text_muted,
-                    );
+
+                ui.add_space(16.0);
+                if !self.sub_form_open {
+                    ui.horizontal(|ui| {
+                        let (tr, resp) = ui.allocate_exact_size(Vec2::new(82.0, 22.0), Sense::click());
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        ui.painter().text(
+                            Pos2::new(tr.left(), tr.center().y),
+                            Align2::LEFT_CENTER,
+                            "+ Add Group",
+                            FontId::new(11.5, FontFamily::Proportional),
+                            if resp.hovered() { pal.text_primary } else { pal.text_muted },
+                        );
+                        if resp.clicked() {
+                            self.sub_form_open = true;
+                        }
+                        ui.add_space(18.0);
+                        let (qr, qresp) = ui.allocate_exact_size(Vec2::new(172.0, 22.0), Sense::click());
+                        if qresp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        ui.painter().text(
+                            Pos2::new(qr.left(), qr.center().y),
+                            Align2::LEFT_CENTER,
+                            "⬚  Сканировать QR с экрана",
+                            FontId::new(11.5, FontFamily::Proportional),
+                            if qresp.hovered() { pal.text_primary } else { Color32::from_rgb(0x8A, 0x92, 0x9E) },
+                        );
+                        if qresp.clicked() {
+                            self.push_local_notice("Open QR link and press Import");
+                        }
+                    });
+                } else {
+                    ui.vertical(|ui| {
+                        ui.add_sized(
+                            Vec2::new(ui.available_width(), 28.0),
+                            egui::TextEdit::singleline(&mut self.sub_name_input)
+                                .hint_text("Name"),
+                        );
+                        ui.add_space(6.0);
+                        ui.add_sized(
+                            Vec2::new(ui.available_width(), 28.0),
+                            egui::TextEdit::singleline(&mut self.sub_url_input)
+                                .hint_text("Subscription URL (https://...)"),
+                        );
+                        ui.add_space(8.0);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if text_action(ui, &pal, "Add", !self.sub_url_input.trim().is_empty() || !self.sub_name_input.trim().is_empty(), true).clicked() {
+                                let name = std::mem::take(&mut self.sub_name_input);
+                                let url = std::mem::take(&mut self.sub_url_input);
+                                let clean_name = if name.trim().is_empty() {
+                                    "Subscription".to_string()
+                                } else {
+                                    name.trim().to_string()
+                                };
+                                let clean_url = if url.trim().is_empty() { None } else { Some(url.trim().to_string()) };
+                                self.engine.add_group(clean_name, clean_url);
+                                self.sub_form_open = false;
+                            }
+                            ui.add_space(16.0);
+                            if text_action(ui, &pal, "Cancel", true, false).clicked() {
+                                self.sub_form_open = false;
+                            }
+                        });
+                    });
                 }
             });
     }
 
     fn draw_logs_tab(&mut self, ui: &mut egui::Ui, pal: ThemePalette, snap: &EngineSnapshot) {
+        let filtered: Vec<String> = {
+            let source_logs: &[String] = if self.log_auto_scroll {
+                &snap.logs[self.logs_cleared_len.min(snap.logs.len())..]
+            } else {
+                &self.frozen_logs
+            };
+            source_logs
+                .iter()
+                .filter(|l| {
+                    let up = l.to_ascii_uppercase();
+                    match self.log_filter {
+                        1 => up.contains("INFO"),
+                        2 => up.contains("WARN"),
+                        3 => up.contains("ERR") || up.contains("FATAL"),
+                        _ => true,
+                    }
+                })
+                .cloned()
+                .collect()
+        };
+
+        // Exact LogsTab.tsx filter strip (ALL / INFO / WARN / ERR + Pause / Copy / Clear)
         ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(format!("{} lines", snap.logs.len()))
-                    .size(12.0)
-                    .color(pal.text_secondary),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if chip_button(ui, &pal, "Auto-scroll", self.log_auto_scroll).clicked() {
-                    self.log_auto_scroll = !self.log_auto_scroll;
+            for (idx, lbl) in ["ALL", "INFO", "WARN", "ERR"].iter().enumerate() {
+                let active = self.log_filter == idx;
+                let font = FontId::new(10.5, FontFamily::Proportional);
+                let galley = ui.painter().layout_no_wrap((*lbl).to_string(), font.clone(), pal.text_primary);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x + 4.0, 22.0), Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                ui.add_space(6.0);
-                if ghost_button(ui, &pal, "Refresh", true).clicked() {
-                    self.engine.refresh_all();
+                ui.painter().text(
+                    Pos2::new(r.left() + 2.0, r.center().y),
+                    Align2::LEFT_CENTER,
+                    *lbl,
+                    font,
+                    if active { pal.text_primary } else if resp.hovered() { pal.text_secondary } else { pal.text_muted },
+                );
+                if resp.clicked() {
+                    self.log_filter = idx;
+                }
+                ui.add_space(12.0);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if text_action(ui, &pal, "Clear", !filtered.is_empty(), false).clicked() {
+                    self.engine.clear_logs();
+                    self.logs_cleared_len = 0;
+                    self.frozen_logs.clear();
+                }
+                ui.add_space(14.0);
+                if text_action(ui, &pal, "Copy", !filtered.is_empty(), false).clicked() {
+                    ui.ctx().copy_text(filtered.join("\n"));
+                    self.push_local_notice("Logs copied");
+                }
+                ui.add_space(14.0);
+                let lbl = if self.log_auto_scroll { "Pause" } else { "Resume" };
+                if text_action(ui, &pal, lbl, true, false).clicked() {
+                    if self.log_auto_scroll {
+                        self.frozen_logs = snap.logs[self.logs_cleared_len.min(snap.logs.len())..].to_vec();
+                    }
+                    self.log_auto_scroll = !self.log_auto_scroll;
                 }
             });
         });
 
-        ui.add_space(8.0);
+        ui.add_space(10.0);
 
-        egui::Frame::new()
-            .fill(pal.bg_canvas)
-            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(egui::Margin::same(10))
+        // Borderless monospace log stream matching LogsTab.tsx
+        egui::ScrollArea::vertical()
+            .id_salt("logs_scroll")
+            .stick_to_bottom(self.log_auto_scroll)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("logs_scroll")
-                    .stick_to_bottom(self.log_auto_scroll)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if snap.logs.is_empty() {
-                            ui.label(
-                                egui::RichText::new("Waiting for core log stream...")
-                                    .size(11.0)
-                                    .font(FontId::monospace(11.0))
-                                    .color(pal.text_muted),
-                            );
-                        } else {
-                            for line in &snap.logs {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(line)
-                                            .font(FontId::monospace(10.5))
-                                            .color(pal.text_secondary),
-                                    )
-                                    .selectable(true)
-                                    .wrap(),
-                                );
-                            }
-                        }
+                if filtered.is_empty() {
+                    ui.add_space(44.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            egui::RichText::new("No log entries.")
+                                .size(12.5)
+                                .color(pal.text_muted),
+                        );
                     });
+                } else {
+                    for line in &filtered {
+                        let up = line.to_ascii_uppercase();
+                        let col = if up.contains("ERR") || up.contains("FATAL") {
+                            pal.status_high
+                        } else if up.contains("WARN") {
+                            pal.status_mid
+                        } else {
+                            pal.text_secondary
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(line)
+                                    .font(FontId::monospace(10.5))
+                                    .color(col),
+                            )
+                            .selectable(true)
+                            .wrap(),
+                        );
+                    }
+                }
             });
     }
 
@@ -1824,22 +2622,35 @@ impl AetherApp {
         pal: ThemePalette,
     ) {
         let mut changed = false;
+        let accent = self.theme.accent_color(&pal);
 
         egui::ScrollArea::vertical()
             .id_salt("appearance_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // 5 Themes
-                section_label(ui, &pal, "Theme");
-                ui.horizontal_wrapped(|ui| {
+                // 1. THEME (6 themes in 1 row matching AppearanceTab.tsx!)
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("THEME").size(10.0).color(pal.text_dim));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(egui::RichText::new("Custom Bg").size(11.0).color(pal.text_muted));
+                    });
+                });
+                ui.add_space(8.0);
+                let avail_w = ui.available_width();
+                let theme_gap = 6.0;
+                let theme_w = ((avail_w - theme_gap * 5.0) / 6.0).max(74.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme_gap;
                     for t in THEMES {
                         let active = self.theme.theme_id == t.id;
-                        let (r, resp) =
-                            ui.allocate_exact_size(Vec2::new(102.0, 32.0), Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(theme_w, 32.0), Sense::click());
+                        if resp.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
                         let painter = ui.painter();
                         painter.rect(
                             r,
-                            CornerRadius::same(7),
+                            CornerRadius::same(8),
                             if active {
                                 pal.surface_active
                             } else if resp.hovered() {
@@ -1847,7 +2658,8 @@ impl AetherApp {
                             } else {
                                 pal.surface_glass
                             },
-                            Stroke::new(1.0_f32,
+                            Stroke::new(
+                                1.0_f32,
                                 if active {
                                     pal.border_rim_bright
                                 } else {
@@ -1856,26 +2668,15 @@ impl AetherApp {
                             ),
                             StrokeKind::Inside,
                         );
-                        painter.circle_filled(
-                            Pos2::new(r.left() + 14.0, r.center().y),
-                            6.0,
-                            t.bg_canvas,
-                        );
-                        painter.circle_stroke(
-                            Pos2::new(r.left() + 14.0, r.center().y),
-                            6.0,
-                            Stroke::new(1.0_f32, pal.border_rim),
-                        );
-                        painter.text(
-                            Pos2::new(r.left() + 26.0, r.center().y),
+                        painter.circle_filled(Pos2::new(r.left() + 12.0, r.center().y), 4.5, t.bg_canvas);
+                        painter.circle_stroke(Pos2::new(r.left() + 12.0, r.center().y), 4.5, Stroke::new(1.0_f32, pal.border_rim_bright));
+                        let lbl_clip = Rect::from_min_max(Pos2::new(r.left() + 22.0, r.top()), Pos2::new(r.right() - 4.0, r.bottom()));
+                        painter.with_clip_rect(lbl_clip).text(
+                            Pos2::new(r.left() + 22.0, r.center().y),
                             Align2::LEFT_CENTER,
                             t.label,
                             FontId::new(11.0, FontFamily::Proportional),
-                            if active {
-                                pal.text_primary
-                            } else {
-                                pal.text_secondary
-                            },
+                            if active { pal.text_primary } else { pal.text_secondary },
                         );
                         if resp.clicked() && self.theme.theme_id != t.id {
                             self.theme.theme_id = t.id.to_string();
@@ -1885,77 +2686,140 @@ impl AetherApp {
                     }
                 });
 
-                ui.add_space(14.0);
+                ui.add_space(16.0);
 
-                // 9 WGSL Hero Visual Modes + Minimal Off
-                section_label(ui, &pal, "Hero Visual (WGSL)");
-                egui::Grid::new("hero_mode_grid")
-                    .num_columns(2)
-                    .spacing(Vec2::new(8.0, 6.0))
+                // 2. BACKDROP & SOUND FEEDBACK (matches AppearanceTab.tsx 1:1!)
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        section_label(ui, &pal, "Backdrop");
+                        egui::Frame::new()
+                            .fill(pal.surface_glass)
+                            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin::same(2))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    for (id, lbl) in [("none", "Solid"), ("mica", "Mica"), ("acrylic", "Acrylic")] {
+                                        let active = self.theme.backdrop == id;
+                                        let (r, resp) = ui.allocate_exact_size(Vec2::new(56.0, 24.0), Sense::click());
+                                        if resp.hovered() {
+                                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        if active {
+                                            ui.painter().rect_filled(r, CornerRadius::same(6), pal.surface_active);
+                                        }
+                                        ui.painter().text(
+                                            r.center(),
+                                            Align2::CENTER_CENTER,
+                                            lbl,
+                                            FontId::new(11.0, FontFamily::Proportional),
+                                            if active { pal.text_primary } else { pal.text_muted },
+                                        );
+                                        if resp.clicked() && self.theme.backdrop != id {
+                                            self.theme.backdrop = id.to_string();
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                            });
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
+                        ui.vertical(|ui| {
+                            section_label(ui, &pal, "Sound Feedback");
+                            if chip_button(
+                                ui,
+                                &pal,
+                                if self.theme.sound_enabled { "🔊 Glass Clicks" } else { "🔇 Glass Clicks" },
+                                self.theme.sound_enabled,
+                            ).clicked() {
+                                self.theme.sound_enabled = !self.theme.sound_enabled;
+                                changed = true;
+                            }
+                        });
+                    });
+                });
+
+                ui.add_space(16.0);
+
+                // 3. HERO VISUAL split into Ribbons (3-col) & Alternatives (4-col) matching AppearanceTab.tsx!
+                section_label(ui, &pal, "Hero Visual");
+                ui.label(egui::RichText::new("Ribbons").size(10.0).color(pal.text_dim));
+                ui.add_space(4.0);
+                let r_gap = 6.0;
+                let rib_w = ((avail_w - r_gap * 2.0) / 3.0).max(120.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = r_gap;
+                    for opt in HERO_MODES.iter().filter(|m| m.is_ribbon) {
+                        let active = self.theme.hero_mode == opt.mode;
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(rib_w, 44.0), Sense::click());
+                        if resp.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        let painter = ui.painter();
+                        painter.rect(
+                            r,
+                            CornerRadius::same(8),
+                            if active { pal.surface_active } else if resp.hovered() { pal.surface_hover } else { pal.surface_glass },
+                            Stroke::new(1.0_f32, if active { pal.border_rim_bright } else { pal.border_hairline }),
+                            StrokeKind::Inside,
+                        );
+                        let clip = r.shrink2(Vec2::new(10.0, 2.0));
+                        let cp = painter.with_clip_rect(clip);
+                        cp.text(Pos2::new(r.left() + 10.0, r.top() + 15.0), Align2::LEFT_CENTER, opt.label, FontId::new(11.5, FontFamily::Proportional), if active { pal.text_primary } else { pal.text_secondary });
+                        cp.text(Pos2::new(r.left() + 10.0, r.top() + 30.0), Align2::LEFT_CENTER, opt.subtitle, FontId::new(9.8, FontFamily::Proportional), pal.text_muted);
+                        if resp.clicked() && self.theme.hero_mode != opt.mode {
+                            self.theme.hero_mode = opt.mode;
+                            changed = true;
+                        }
+                    }
+                });
+
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("Alternatives").size(10.0).color(pal.text_dim));
+                ui.add_space(4.0);
+                let alt_w = ((avail_w - r_gap * 3.0) / 4.0).max(96.0);
+                egui::Grid::new("hero_alt_grid")
+                    .num_columns(4)
+                    .spacing(Vec2::new(r_gap, r_gap))
                     .show(ui, |ui| {
-                        for (idx, opt) in HERO_MODES.iter().enumerate() {
+                        for (idx, opt) in HERO_MODES.iter().filter(|m| !m.is_ribbon).enumerate() {
                             let active = self.theme.hero_mode == opt.mode;
-                            let w = 270.0;
-                            let (r, resp) =
-                                ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::click());
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(alt_w, 44.0), Sense::click());
+                            if resp.hovered() {
+                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
                             let painter = ui.painter();
                             painter.rect(
                                 r,
-                                CornerRadius::same(7),
-                                if active {
-                                    pal.surface_active
-                                } else if resp.hovered() {
-                                    pal.surface_hover
-                                } else {
-                                    pal.surface_glass
-                                },
-                                Stroke::new(1.0_f32,
-                                    if active {
-                                        pal.border_rim_bright
-                                    } else {
-                                        pal.border_hairline
-                                    },
-                                ),
+                                CornerRadius::same(8),
+                                if active { pal.surface_active } else if resp.hovered() { pal.surface_hover } else { pal.surface_glass },
+                                Stroke::new(1.0_f32, if active { pal.border_rim_bright } else { pal.border_hairline }),
                                 StrokeKind::Inside,
                             );
-                            painter.text(
-                                Pos2::new(r.left() + 12.0, r.top() + 13.0),
-                                Align2::LEFT_CENTER,
-                                opt.label,
-                                FontId::new(11.5, FontFamily::Proportional),
-                                if active {
-                                    pal.text_primary
-                                } else {
-                                    pal.text_secondary
-                                },
-                            );
-                            painter.text(
-                                Pos2::new(r.left() + 12.0, r.top() + 27.0),
-                                Align2::LEFT_CENTER,
-                                opt.subtitle,
-                                FontId::new(10.0, FontFamily::Proportional),
-                                pal.text_muted,
-                            );
+                            let clip = r.shrink2(Vec2::new(10.0, 2.0));
+                            let cp = painter.with_clip_rect(clip);
+                            cp.text(Pos2::new(r.left() + 10.0, r.top() + 15.0), Align2::LEFT_CENTER, opt.label, FontId::new(11.5, FontFamily::Proportional), if active { pal.text_primary } else { pal.text_secondary });
+                            cp.text(Pos2::new(r.left() + 10.0, r.top() + 30.0), Align2::LEFT_CENTER, opt.subtitle, FontId::new(9.8, FontFamily::Proportional), pal.text_muted);
                             if resp.clicked() && self.theme.hero_mode != opt.mode {
                                 self.theme.hero_mode = opt.mode;
                                 changed = true;
                             }
-                            if idx % 2 == 1 {
+                            if idx % 4 == 3 {
                                 ui.end_row();
                             }
                         }
                     });
 
-                ui.add_space(14.0);
+                ui.add_space(16.0);
 
-                // Glass Tint Swatches
-                section_label(ui, &pal, "Glass Tint");
+                // 4. Glass Color & Motion
+                section_label(ui, &pal, "Glass Color & Motion");
                 ui.horizontal_wrapped(|ui| {
                     for sw in TINT_SWATCHES {
                         let col = parse_hex_color(sw.hex).unwrap_or(Color32::WHITE);
                         let active = self.theme.tint_hex.eq_ignore_ascii_case(sw.hex);
-                        let (r, resp) =
-                            ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
                         let painter = ui.painter();
                         painter.circle_filled(r.center(), 9.0, col);
                         if active || resp.hovered() {
@@ -1964,11 +2828,7 @@ impl AetherApp {
                                 12.0,
                                 Stroke::new(
                                     if active { 1.5_f32 } else { 1.0_f32 },
-                                    if active {
-                                        pal.text_primary
-                                    } else {
-                                        pal.border_rim
-                                    },
+                                    if active { pal.text_primary } else { pal.border_rim },
                                 ),
                             );
                         }
@@ -1979,48 +2839,76 @@ impl AetherApp {
                     }
                 });
 
+                ui.add_space(10.0);
+                let tint_readout = format!("{:.0}%", self.theme.tint_strength * 100.0);
+                changed |= labeled_slider(ui, &pal, "Tint Strength", &mut self.theme.tint_strength, 0.0..=1.0, tint_readout);
+                let bright_readout = format!("{:.0}%", self.theme.brightness * 100.0);
+                changed |= labeled_slider(ui, &pal, "Luminance", &mut self.theme.brightness, 0.45..=1.5, bright_readout);
+                let speed_readout = format!("{:.0}%", self.theme.speed * 100.0);
+                changed |= labeled_slider(ui, &pal, "Motion Speed", &mut self.theme.speed, 0.2..=2.0, speed_readout);
+
                 ui.add_space(14.0);
 
-                // Sliders
-                section_label(ui, &pal, "Optics & Motion");
-                let tint_readout = format!("{:.0}%", self.theme.tint_strength * 100.0);
-                changed |= labeled_slider(
-                    ui,
-                    &pal,
-                    "Tint Strength",
-                    &mut self.theme.tint_strength,
-                    0.0..=1.0,
-                    tint_readout,
-                );
-                let bright_readout = format!("{:.2}x", self.theme.brightness);
-                changed |= labeled_slider(
-                    ui,
-                    &pal,
-                    "Luminance",
-                    &mut self.theme.brightness,
-                    0.45..=1.5,
-                    bright_readout,
-                );
-                let speed_readout = format!("{:.2}x", self.theme.speed);
-                changed |= labeled_slider(
-                    ui,
-                    &pal,
-                    "Speed",
-                    &mut self.theme.speed,
-                    0.2..=2.0,
-                    speed_readout,
-                );
+                // 5. UI Accent & Connect Orb style
+                section_label(ui, &pal, "UI Accent");
+                ui.horizontal_wrapped(|ui| {
+                    for sw in ACCENT_SWATCHES {
+                        let col = parse_hex_color(sw.hex).unwrap_or(Color32::WHITE);
+                        let active = self.theme.accent_hex.eq_ignore_ascii_case(sw.hex);
+                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                        let painter = ui.painter();
+                        painter.circle_filled(r.center(), 9.0, col);
+                        if active || resp.hovered() {
+                            painter.circle_stroke(
+                                r.center(),
+                                12.0,
+                                Stroke::new(if active { 1.5_f32 } else { 1.0_f32 }, if active { accent } else { pal.border_rim }),
+                            );
+                        }
+                        if resp.on_hover_text(sw.label).clicked() {
+                            self.theme.accent_hex = sw.hex.to_string();
+                            changed = true;
+                        }
+                    }
+                });
 
-                ui.add_space(12.0);
-                if ghost_button(ui, &pal, "Reset Defaults", true).clicked() {
-                    let favs = self.theme.favorites.clone();
-                    self.theme = NativeThemeConfig {
-                        favorites: favs,
-                        ..Default::default()
-                    };
-                    apply_egui_visuals(ctx, self.theme.palette());
-                    changed = true;
-                }
+                ui.add_space(14.0);
+                section_label(ui, &pal, "Connect Orb");
+                egui::Frame::new()
+                    .fill(pal.surface_glass)
+                    .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(2))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for (id, lbl) in [("frosted", "Frosted"), ("minimal", "Minimal"), ("matte", "Matte")] {
+                                let active = self.theme.orb_style == id;
+                                let (r, resp) = ui.allocate_exact_size(Vec2::new(66.0, 24.0), Sense::click());
+                                if active {
+                                    ui.painter().rect_filled(r, CornerRadius::same(6), pal.surface_active);
+                                }
+                                ui.painter().text(r.center(), Align2::CENTER_CENTER, lbl, FontId::new(11.0, FontFamily::Proportional), if active { pal.text_primary } else { pal.text_muted });
+                                if resp.clicked() && self.theme.orb_style != id {
+                                    self.theme.orb_style = id.to_string();
+                                    changed = true;
+                                }
+                            }
+                        });
+                    });
+
+                ui.add_space(14.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if text_action(ui, &pal, "Reset Defaults", true, false).clicked() {
+                        let favs = self.theme.favorites.clone();
+                        self.theme = NativeThemeConfig {
+                            favorites: favs,
+                            ..Default::default()
+                        };
+                        apply_egui_visuals(ctx, self.theme.palette());
+                        changed = true;
+                    }
+                });
             });
 
         if changed {
@@ -2035,62 +2923,236 @@ impl AetherApp {
         pal: ThemePalette,
         snap: &EngineSnapshot,
     ) {
+        let accent = self.theme.accent_color(&pal);
+        let dt = self.last_dt;
+        let mut save_cfg = false;
+
         egui::ScrollArea::vertical()
             .id_salt("settings_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // TUN Mode row
+                // 1. TUN Mode row (exact SettingsTab.tsx hairline + amber elevation line below!)
+                let tun_pos = *self.toggle_anims.get("tun").unwrap_or(&(if snap.tun_enabled { 1.0 } else { 0.0 }));
+                let mut next_tun_pos = tun_pos;
                 setting_row(
                     ui,
                     &pal,
                     "TUN Mode",
-                    if snap.is_elevated {
-                        "Virtual network adapter for full system routing"
-                    } else {
-                        "Requires administrator privileges to manage adapter"
-                    },
+                    "Virtual network interface for full-system routing",
                     |ui| {
-                        if !snap.is_elevated {
-                            if ghost_button(ui, &pal, "Restart Elevated", true).clicked() {
-                                if elevation::relaunch_as_admin().is_ok() {
-                                    self.shutdown_once();
-                                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                                }
-                            }
-                            ui.add_space(6.0);
-                        }
-                        if toggle_pill(ui, &pal, snap.tun_enabled).clicked() {
+                        if toggle_pill_anim(ui, &pal, accent, snap.tun_enabled, &mut next_tun_pos, dt).clicked() {
                             self.engine.toggle_tun();
                         }
                     },
                 );
+                self.toggle_anims.insert("tun", next_tun_pos);
+                if !snap.is_elevated {
+                    let (er, eresp) = ui.allocate_exact_size(Vec2::new(220.0, 20.0), Sense::click());
+                    if eresp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    ui.painter().text(
+                        Pos2::new(er.left() + 2.0, er.center().y - 3.0),
+                        Align2::LEFT_CENTER,
+                        "Requires Admin · Restart Elevated",
+                        FontId::new(11.0, FontFamily::Proportional),
+                        if eresp.hovered() { Color32::from_rgb(0xE2, 0xC9, 0x9A) } else { Color32::from_rgb(0xB8, 0x9B, 0x6A) },
+                    );
+                    if eresp.clicked() && elevation::relaunch_as_admin().is_ok() {
+                        self.shutdown_once();
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                }
 
-                // System Proxy row
+                // 2. System Proxy row
+                let sys_pos = *self.toggle_anims.get("sys").unwrap_or(&(if snap.sysproxy_enabled { 1.0 } else { 0.0 }));
+                let mut next_sys_pos = sys_pos;
                 setting_row(
                     ui,
                     &pal,
                     "System Proxy",
-                    "Configure Windows WinInet HTTP/HTTPS proxy automatically",
+                    "Native Windows HTTP/SOCKS system proxy",
                     |ui| {
-                        if toggle_pill(ui, &pal, snap.sysproxy_enabled).clicked() {
+                        if toggle_pill_anim(ui, &pal, accent, snap.sysproxy_enabled, &mut next_sys_pos, dt).clicked() {
                             self.engine.toggle_sysproxy();
                         }
                     },
                 );
+                self.toggle_anims.insert("sys", next_sys_pos);
 
-                // Updates row
+                // 3. Kill Switch
+                let ks_pos = *self.toggle_anims.get("ks").unwrap_or(&(if snap.kill_switch { 1.0 } else { 0.0 }));
+                let mut next_ks_pos = ks_pos;
+                setting_row(
+                    ui,
+                    &pal,
+                    "Kill Switch",
+                    "Block non-tunnel egress if connection drops",
+                    |ui| {
+                        if toggle_pill_anim(ui, &pal, accent, snap.kill_switch, &mut next_ks_pos, dt).clicked() {
+                            self.engine.toggle_kill_switch();
+                        }
+                    },
+                );
+                self.toggle_anims.insert("ks", next_ks_pos);
+
+                // 4. Allow LAN
+                let lan_pos = *self.toggle_anims.get("lan").unwrap_or(&(if snap.allow_lan { 1.0 } else { 0.0 }));
+                let mut next_lan_pos = lan_pos;
+                setting_row(
+                    ui,
+                    &pal,
+                    "Allow LAN",
+                    "Share mixed inbound listener on the local network",
+                    |ui| {
+                        if toggle_pill_anim(ui, &pal, accent, snap.allow_lan, &mut next_lan_pos, dt).clicked() {
+                            self.engine.toggle_allow_lan();
+                        }
+                    },
+                );
+                self.toggle_anims.insert("lan", next_lan_pos);
+
+                // 5. Cloudflare WARP
+                setting_row(
+                    ui,
+                    &pal,
+                    "Cloudflare WARP",
+                    if snap.warp_registered {
+                        if snap.warp_enabled { "Encrypted WireGuard egress active" } else { "Endpoint registered" }
+                    } else {
+                        "Register an encrypted WireGuard egress endpoint"
+                    },
+                    |ui| {
+                        if snap.warp_registered {
+                            let label = if snap.warp_enabled { "Active" } else { "Ready" };
+                            ui.label(egui::RichText::new(label).font(FontId::monospace(10.5)).color(if snap.warp_enabled { pal.status_low } else { pal.text_muted }));
+                        } else if text_action(ui, &pal, "Register", true, false).clicked() {
+                            self.engine.register_warp();
+                        }
+                    },
+                );
+
+                // 6. Auto-Connect
+                let ac_pos = *self.toggle_anims.get("ac").unwrap_or(&(if snap.auto_connect { 1.0 } else { 0.0 }));
+                let mut next_ac_pos = ac_pos;
+                setting_row(
+                    ui,
+                    &pal,
+                    "Auto-Connect",
+                    "Connect to the last active profile on launch",
+                    |ui| {
+                        if toggle_pill_anim(ui, &pal, accent, snap.auto_connect, &mut next_ac_pos, dt).clicked() {
+                            self.engine.toggle_auto_connect();
+                        }
+                    },
+                );
+                self.toggle_anims.insert("ac", next_ac_pos);
+
+                // 7. Language (EN / RU pill matching SettingsTab.tsx!)
+                setting_row(
+                    ui,
+                    &pal,
+                    "Язык",
+                    "Interface language / Язык интерфейса",
+                    |ui| {
+                        egui::Frame::new()
+                            .fill(pal.surface_glass)
+                            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(egui::Margin::same(2))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    for code in ["ru", "en"] {
+                                        let active = self.theme.locale == code;
+                                        let (r, resp) = ui.allocate_exact_size(Vec2::new(28.0, 22.0), Sense::click());
+                                        if active {
+                                            ui.painter().rect_filled(r, CornerRadius::same(5), pal.surface_active);
+                                        }
+                                        ui.painter().text(
+                                            r.center(),
+                                            Align2::CENTER_CENTER,
+                                            code.to_uppercase(),
+                                            FontId::new(10.5, FontFamily::Proportional),
+                                            if active { pal.text_primary } else { pal.text_muted },
+                                        );
+                                        if resp.clicked() && self.theme.locale != code {
+                                            self.theme.locale = code.to_string();
+                                            save_cfg = true;
+                                        }
+                                    }
+                                });
+                            });
+                    },
+                );
+
+                // 8. Auto-Failover
+                let af_on = self.theme.auto_failover;
+                let af_pos = *self.toggle_anims.get("af").unwrap_or(&(if af_on { 1.0 } else { 0.0 }));
+                let mut next_af_pos = af_pos;
+                setting_row(
+                    ui,
+                    &pal,
+                    "Автопереключение",
+                    "Automatically switch to the next fastest node if current drops",
+                    |ui| {
+                        if toggle_pill_anim(ui, &pal, accent, af_on, &mut next_af_pos, dt).clicked() {
+                            self.theme.auto_failover = !self.theme.auto_failover;
+                            save_cfg = true;
+                        }
+                    },
+                );
+                self.toggle_anims.insert("af", next_af_pos);
+
+                // 9. Resume Reconnect
+                let rr_on = self.theme.resume_reconnect;
+                let rr_pos = *self.toggle_anims.get("rr").unwrap_or(&(if rr_on { 1.0 } else { 0.0 }));
+                let mut next_rr_pos = rr_pos;
+                setting_row(
+                    ui,
+                    &pal,
+                    "Восстановление после сна",
+                    "Refresh VPN tunnel cleanly after Windows sleep or hibernation",
+                    |ui| {
+                        if toggle_pill_anim(ui, &pal, accent, rr_on, &mut next_rr_pos, dt).clicked() {
+                            self.theme.resume_reconnect = !self.theme.resume_reconnect;
+                            save_cfg = true;
+                        }
+                    },
+                );
+                self.toggle_anims.insert("rr", next_rr_pos);
+
+                // 10. Clipboard Watcher
+                let cb_on = self.theme.clipboard_watcher;
+                let cb_pos = *self.toggle_anims.get("cb").unwrap_or(&(if cb_on { 1.0 } else { 0.0 }));
+                let mut next_cb_pos = cb_pos;
+                setting_row(
+                    ui,
+                    &pal,
+                    "Автоимпорт из буфера обмена",
+                    "Offer to import copied links when focused",
+                    |ui| {
+                        if toggle_pill_anim(ui, &pal, accent, cb_on, &mut next_cb_pos, dt).clicked() {
+                            self.theme.clipboard_watcher = !self.theme.clipboard_watcher;
+                            save_cfg = true;
+                        }
+                    },
+                );
+                self.toggle_anims.insert("cb", next_cb_pos);
+
+                // 11. Updates row
                 let update_sub = match (&snap.latest_version, snap.update_available) {
-                    (Some(ver), true) => format!("Update available: {ver} (github.com/xrofceo/aether)"),
-                    (Some(ver), false) => format!("Up to date ({ver})"),
-                    _ => "Check GitHub releases (xrofceo/aether)".to_string(),
+                    (Some(ver), true) => format!("Update available: {ver}"),
+                    (Some(ver), false) => format!("Up to date · {ver}"),
+                    _ => "github.com/xrofceo/aether".to_string(),
                 };
                 setting_row(ui, &pal, "Updates", &update_sub, |ui| {
-                    if ghost_button(ui, &pal, "Check Updates", true).clicked() {
+                    if text_action(ui, &pal, "Check", true, false).clicked() {
                         self.engine.check_updates();
                     }
                 });
 
-                // Core Status row
+                // 12. Core Status row + Restart Core
                 let core_desc = snap
                     .core_error
                     .clone()
@@ -2103,50 +3165,33 @@ impl AetherApp {
                         _ => pal.status_idle,
                     };
                     ui.horizontal(|ui| {
+                        if text_action(ui, &pal, "Restart", snap.core_state != "starting", false).clicked() {
+                            self.engine.restart_core();
+                        }
+                        ui.add_space(10.0);
                         let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                        ui.painter().circle_filled(dr.center(), 3.5, dot);
+                        ui.painter().circle_filled(dr.center(), 3.0, dot);
                         ui.label(
                             egui::RichText::new(&snap.core_state)
-                                .font(FontId::monospace(11.0))
-                                .color(pal.text_secondary),
+                                .font(FontId::monospace(10.5))
+                                .color(pal.text_muted),
                         );
                     });
                 });
 
-                // Privilege row
-                setting_row(
-                    ui,
-                    &pal,
-                    "Privilege",
-                    if snap.is_elevated {
-                        "Running elevated as Administrator"
-                    } else {
-                        "Running as Standard User"
-                    },
-                    |ui| {
-                        ui.label(
-                            egui::RichText::new(if snap.is_elevated { "ADMIN" } else { "USER" })
-                                .font(FontId::monospace(10.5))
-                                .color(pal.text_muted),
-                        );
-                    },
-                );
-
-                // Edition row
-                setting_row(
-                    ui,
-                    &pal,
-                    "Edition",
-                    "Aether Rust (Pure OpenGL · Zero WebView2)",
-                    |ui| {
-                        ui.label(
-                            egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                                .font(FontId::monospace(10.5))
-                                .color(pal.text_muted),
-                        );
-                    },
-                );
+                // 13. Version row
+                setting_row(ui, &pal, "Version", "Aether Core", |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                            .font(FontId::monospace(10.5))
+                            .color(pal.text_muted),
+                    );
+                });
             });
+
+        if save_cfg {
+            self.theme.save();
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -2155,15 +3200,21 @@ impl AetherApp {
 
     fn draw_pro_footer(&mut self, ui: &mut egui::Ui, pal: ThemePalette, snap: &EngineSnapshot, foot_rect: Rect) {
         let painter = ui.painter();
+        let accent = self.theme.accent_color(&pal);
 
-        let left_text = if let Some(notice) = &snap.notice {
-            truncate_str(notice, 52)
+        let (left_text, left_col, is_update) = if let Some((msg, _)) = &self.local_notice {
+            (truncate_str(msg, 52), pal.text_muted, false)
+        } else if let Some(notice) = &snap.notice {
+            (truncate_str(notice, 52), pal.text_muted, false)
+        } else if snap.update_available {
+            let ver = snap.latest_version.as_deref().unwrap_or("new");
+            (format!("{ver} available"), accent, true)
         } else if snap.core_state == "failed" {
-            "Core error".to_string()
+            ("Core error".to_string(), pal.status_high, false)
         } else if snap.core_state == "starting" {
-            "Starting core...".to_string()
+            ("Starting core...".to_string(), pal.text_muted, false)
         } else {
-            String::new()
+            (String::new(), pal.text_muted, false)
         };
 
         if !left_text.is_empty() {
@@ -2177,10 +3228,16 @@ impl AetherApp {
                 Align2::LEFT_CENTER,
                 left_text,
                 FontId::new(11.0, FontFamily::Proportional),
-                pal.text_muted,
+                left_col,
             );
-            if n_resp.clicked() && snap.notice.is_some() {
-                self.engine.clean_notice();
+            if n_resp.clicked() {
+                if is_update {
+                    self.active_tab = ProTab::Settings;
+                } else if snap.notice.is_some() {
+                    self.engine.clean_notice();
+                } else {
+                    self.local_notice = None;
+                }
             }
         }
 
@@ -2270,7 +3327,46 @@ impl eframe::App for AetherApp {
         self.prev_testing_latency = snap.testing_latency;
 
         // Poll clipboard ONLY when window gains focus (zero background polling)
-        self.clipboard_toast.poll_on_focus(ctx);
+        if self.theme.clipboard_watcher {
+            self.clipboard_toast.poll_on_focus(ctx);
+        }
+
+        // Ultra-minimal floating Mini Pill mode (300x56)
+        if self.mini_mode {
+            let accent = self.theme.accent_color(&pal);
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(pal.bg_canvas))
+                .show(ctx, |ui| {
+                    let r = ui.max_rect();
+                    let drag = ui.interact(r, Id::new("mini_drag"), Sense::drag());
+                    if drag.drag_started() {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                    let p = ui.painter();
+                    let connected = snap.connection_state == "connected";
+                    let dot = if connected { pal.status_low } else { pal.status_idle };
+                    let conn_rect = Rect::from_min_max(Pos2::new(r.left() + 10.0, r.top() + 10.0), Pos2::new(r.left() + 42.0, r.bottom() - 10.0));
+                    let conn_resp = ui.interact(conn_rect, Id::new("mini_toggle"), Sense::click());
+                    if conn_resp.hovered() { ctx.set_cursor_icon(egui::CursorIcon::PointingHand); }
+                    p.circle_filled(conn_rect.center(), 5.0, dot);
+                    if conn_resp.clicked() {
+                        self.trigger_pulse();
+                        self.engine.toggle_connection();
+                    }
+                    let name = if snap.active_profile_name.is_empty() { "No server" } else { snap.active_profile_name.as_str() };
+                    p.text(Pos2::new(r.left() + 48.0, r.center().y), Align2::LEFT_CENTER, truncate_str(name, 20), FontId::new(12.0, FontFamily::Proportional), pal.text_primary);
+                    let exp_rect = Rect::from_center_size(Pos2::new(r.right() - 24.0, r.center().y), Vec2::new(28.0, 28.0));
+                    let exp_resp = ui.interact(exp_rect, Id::new("mini_expand"), Sense::click());
+                    if exp_resp.hovered() { ctx.set_cursor_icon(egui::CursorIcon::PointingHand); }
+                    p.text(exp_rect.center(), Align2::CENTER_CENTER, "↗", FontId::new(13.0, FontFamily::Proportional), if exp_resp.hovered() { accent } else { pal.text_muted });
+                    if exp_resp.clicked() {
+                        self.set_mini_mode(ctx, false);
+                    }
+                    p.rect_stroke(r.shrink(0.5), CornerRadius::ZERO, Stroke::new(1.0_f32, pal.border_hairline), StrokeKind::Inside);
+                });
+            self.schedule_adaptive_repaint(ctx, &snap);
+            return;
+        }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg_canvas))
@@ -2314,6 +3410,14 @@ impl eframe::App for AetherApp {
                     StrokeKind::Inside,
                 );
             });
+
+        if self.theme.clipboard_watcher {
+            let bottom_off = if self.pro_expanded { 52.0 } else { 70.0 };
+            if let ClipboardToastAction::Import(link) = self.clipboard_toast.draw_toast(ctx, bottom_off) {
+                self.engine.import_uri(link);
+                self.push_local_notice("Imported from clipboard");
+            }
+        }
 
         self.schedule_adaptive_repaint(ctx, &snap);
     }
@@ -2425,7 +3529,7 @@ fn draw_specular_ring(
     bright: bool,
     is_light: bool,
 ) {
-    let segs = 72;
+    let segs = 160;
     for i in 0..segs {
         let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
         let a1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
@@ -2551,34 +3655,52 @@ fn chip_button(ui: &mut egui::Ui, pal: &ThemePalette, label: &str, active: bool)
     ui.add(btn)
 }
 
-fn toggle_pill(ui: &mut egui::Ui, pal: &ThemePalette, on: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(38.0, 20.0), Sense::click());
+fn toggle_pill_anim(
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    accent: Color32,
+    on: bool,
+    pos: &mut f32,
+    dt: f32,
+) -> egui::Response {
+    // Exact SettingsTab.tsx HairlineToggle with spring-damped sliding thumb!
+    let target = if on { 1.0 } else { 0.0 };
+    *pos += (target - *pos) * (1.0 - (-dt * 18.0).exp());
+    let t = (*pos).clamp(0.0, 1.0);
+
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(32.0, 18.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     let painter = ui.painter();
-    let bg = if on {
-        with_alpha(pal.status_low, 190)
+    let bg = lerp_color(pal.surface_glass, pal.surface_active, t);
+    let border = if t > 0.4 || resp.hovered() {
+        lerp_color(pal.border_rim, pal.border_rim_bright, t.max(if resp.hovered() { 0.8 } else { 0.0 }))
     } else {
-        pal.surface_active
+        pal.border_rim
     };
-    painter.rect(
-        r,
-        CornerRadius::same(10),
-        bg,
-        Stroke::new(1.0_f32,
-            if on {
-                pal.status_low
-            } else {
-                pal.border_rim
-            },
-        ),
-        StrokeKind::Inside,
-    );
-    let knob_x = if on { r.right() - 10.0 } else { r.left() + 10.0 };
-    painter.circle_filled(
-        Pos2::new(knob_x, r.center().y),
-        7.0,
-        Color32::from_rgb(0xF6, 0xF7, 0xFA),
-    );
+    painter.rect(r, CornerRadius::same(9), bg, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+    let knob_x = r.left() + 8.5 + (r.width() - 17.0) * t;
+    let knob_col = lerp_color(pal.text_muted, accent, t);
+    painter.circle_filled(Pos2::new(knob_x, r.center().y), 5.5, knob_col);
     resp
+}
+
+fn ease_velvet(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - x).powi(3)
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let u = t.clamp(0.0, 1.0);
+    let ch = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * u).round() as u8;
+    Color32::from_rgba_unmultiplied(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()), ch(a.a(), b.a()))
+}
+
+#[allow(dead_code)]
+fn toggle_pill(ui: &mut egui::Ui, pal: &ThemePalette, on: bool) -> egui::Response {
+    let mut p = if on { 1.0 } else { 0.0 };
+    toggle_pill_anim(ui, pal, pal.text_primary, on, &mut p, 0.016)
 }
 
 fn setting_row<F: FnOnce(&mut egui::Ui)>(

@@ -88,6 +88,58 @@ fn state_slot() -> &'static Mutex<Option<GlowState>> {
     GL_STATE.get_or_init(|| Mutex::new(None))
 }
 
+/// Desktop GL 3.3 Core crystal-glass optical tuning (does NOT modify shared web/Android shader).
+/// Eliminates the milky interior haze while keeping Fresnel edges, bevel slits, and wet softbox
+/// specular highlights crisp and luminous.
+const FRAG_CRYSTAL_REPLACEMENTS: &[(&str, &str)] = &[
+    // Lower milky base alpha constants for pure see-through glass centers
+    ("0.022 +", "0.004 +"),
+    ("0.018 +", "0.003 +"),
+    ("0.012 +", "0.002 +"),
+    // Lower broad interior haze
+    ("envLum * 0.42", "envLum * 0.24"),
+    ("envLum * 0.36", "envLum * 0.20"),
+    (
+        "dot(studioEnv, vec3(0.33)) * 0.14",
+        "dot(studioEnv, vec3(0.33)) * 0.08",
+    ),
+    // Whisper-transparent back wall so rear loops stay delicate instead of graying out the front
+    (
+        "clamp(rawAlpha, 0.0, 0.28)",
+        "clamp(rawAlpha * 0.62, 0.0, 0.16)",
+    ),
+    // Tighten front glass wall transparency & sharpen edge/spec clarity
+    ("fresnel * 0.38", "fresnel * 0.24"),
+    ("sharpFresnel * 0.30", "sharpFresnel * 0.42"),
+    ("      rimOuter * 0.48 +", "      rimOuter * 0.56 +"),
+    ("rimRazor * 0.28", "rimRazor * 0.46"),
+    ("specLum * 0.52", "specLum * 0.68"),
+    ("clamp(rawAlpha, 0.0, 0.90)", "clamp(rawAlpha, 0.0, 0.86)"),
+    ("clamp(rawAlpha, 0.0, 0.76)", "clamp(rawAlpha, 0.0, 0.68)"),
+    // Sharper Fresnel falloff so the body stays crystal clear
+    (
+        "pow(invNdv, isLens ? 3.2 : 3.8)",
+        "pow(invNdv, isLens ? 4.2 : 5.0)",
+    ),
+    (
+        "pow(invNdv, isLens ? 6.8 : 7.6)",
+        "pow(invNdv, isLens ? 8.2 : 9.4)",
+    ),
+    // Tighter wet studio specular highlights & less tone-mapping flattening
+    (
+        "pow(max(dot(N, H1), 0.0), 128.0)",
+        "pow(max(dot(N, H1), 0.0), 192.0)",
+    ),
+    (
+        "pow(max(dot(N, H2), 0.0), 96.0)",
+        "pow(max(dot(N, H2), 0.0), 144.0)",
+    ),
+    (
+        "col = col / (1.0 + col * 0.72);",
+        "col = col / (1.0 + col * 0.58);",
+    ),
+];
+
 fn to_gl33(src: &str) -> String {
     let mut out = String::with_capacity(src.len() + 32);
     out.push_str("#version 330 core\n");
@@ -98,6 +150,19 @@ fn to_gl33(src: &str) -> String {
         }
         out.push_str(line);
         out.push('\n');
+    }
+    out
+}
+
+fn build_gl33_frag(src: &str) -> String {
+    let mut out = to_gl33(src);
+    for &(from, to) in FRAG_CRYSTAL_REPLACEMENTS {
+        debug_assert_eq!(
+            out.matches(from).count(),
+            1,
+            "Expected exactly 1 occurrence of shader pattern `{from}`"
+        );
+        out = out.replacen(from, to, 1);
     }
     out
 }
@@ -120,7 +185,7 @@ unsafe fn compile_shader(
 
 unsafe fn init_gl_state(gl: &glow::Context) -> Result<GlowState, String> {
     let vert_src = to_gl33(VERT_RAW);
-    let frag_src = to_gl33(FRAG_RAW);
+    let frag_src = build_gl33_frag(FRAG_RAW);
     let vs = compile_shader(gl, glow::VERTEX_SHADER, &vert_src)?;
     let fs = compile_shader(gl, glow::FRAGMENT_SHADER, &frag_src)?;
 
@@ -251,7 +316,7 @@ pub fn destroy_glass_resources(gl: &glow::Context) {
 pub fn glass_paint_callback(rect: egui::Rect, params: GlassUniformParams) -> egui::PaintCallback {
     egui::PaintCallback {
         rect,
-        callback: Arc::new(egui_glow::CallbackFn::new(move |_info, painter| {
+        callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
             let gl = painter.gl();
             init_glass_resources(gl);
             let Ok(guard) = state_slot().lock() else {
@@ -259,6 +324,13 @@ pub fn glass_paint_callback(rect: egui::Rect, params: GlassUniformParams) -> egu
             };
             let Some(st) = guard.as_ref() else {
                 return;
+            };
+
+            let vp = info.viewport_in_pixels();
+            let (res_x, res_y) = if vp.width_px > 0 && vp.height_px > 0 {
+                (vp.width_px as f32, vp.height_px as f32)
+            } else {
+                (params.res_x, params.res_y)
             };
 
             let mode = params.hero_mode.round() as i32;
@@ -275,7 +347,7 @@ pub fn glass_paint_callback(rect: egui::Rect, params: GlassUniformParams) -> egu
             unsafe {
                 gl.use_program(Some(st.program));
                 gl.uniform_1_f32(st.u_time.as_ref(), params.time);
-                gl.uniform_2_f32(st.u_resolution.as_ref(), params.res_x, params.res_y);
+                gl.uniform_2_f32(st.u_resolution.as_ref(), res_x, res_y);
                 gl.uniform_2_f32(st.u_pointer.as_ref(), params.pointer_x, params.pointer_y);
                 gl.uniform_1_f32(st.u_state.as_ref(), params.state);
                 gl.uniform_1_f32(st.u_energy.as_ref(), params.energy);
@@ -298,7 +370,9 @@ pub fn glass_paint_callback(rect: egui::Rect, params: GlassUniformParams) -> egu
                 );
                 gl.uniform_1_f32(st.u_is_light.as_ref(), params.is_light);
 
+                gl.enable(glow::MULTISAMPLE);
                 gl.enable(glow::BLEND);
+                gl.blend_equation_separate(glow::FUNC_ADD, glow::FUNC_ADD);
                 if is_light_pass {
                     gl.blend_func_separate(
                         glow::SRC_ALPHA,
@@ -320,8 +394,6 @@ pub fn glass_paint_callback(rect: egui::Rect, params: GlassUniformParams) -> egu
                     gl.cull_face(glow::BACK);
                     gl.uniform_1_f32(st.u_pass.as_ref(), 1.0);
                     gl.draw_elements(glow::TRIANGLES, draw_count, glow::UNSIGNED_INT, 0);
-                    gl.disable(glow::DEPTH_TEST);
-                    gl.depth_mask(false);
                 } else if is_mobius {
                     gl.disable(glow::DEPTH_TEST);
                     gl.depth_mask(false);
@@ -342,8 +414,50 @@ pub fn glass_paint_callback(rect: egui::Rect, params: GlassUniformParams) -> egu
 
                 gl.bind_vertex_array(None);
                 gl.disable(glow::CULL_FACE);
+                gl.disable(glow::DEPTH_TEST);
+                gl.depth_mask(false);
                 gl.use_program(None);
             }
         })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gl33_shaders_transform_cleanly() {
+        let vert = to_gl33(VERT_RAW);
+        assert!(vert.starts_with("#version 330 core\n"));
+        assert!(!vert.contains("#version 300 es"));
+        assert!(!vert.contains("precision "));
+        assert!(vert.contains("layout(location = 0) in vec2 aUV;"));
+        assert!(vert.contains("layout(location = 1) in float aPart;"));
+
+        let base_frag = to_gl33(FRAG_RAW);
+        assert!(base_frag.starts_with("#version 330 core\n"));
+        assert!(!base_frag.contains("#version 300 es"));
+        assert!(!base_frag.contains("precision "));
+        assert!(base_frag.contains("fwidth("));
+        for &(from, _) in FRAG_CRYSTAL_REPLACEMENTS {
+            assert_eq!(
+                base_frag.matches(from).count(),
+                1,
+                "Expected exactly 1 occurrence of `{from}` in FRAG_RAW"
+            );
+        }
+
+        let crystal_frag = build_gl33_frag(FRAG_RAW);
+        for &(_, to) in FRAG_CRYSTAL_REPLACEMENTS {
+            assert!(
+                crystal_frag.contains(to),
+                "Missing crystal replacement `{to}` in GL 3.3 fragment shader"
+            );
+        }
+        // Preserve chrome opacity and unrelated 0.72 constants (framing/diagonals/chrome)
+        assert!(crystal_frag.contains("alpha = clamp(0.94 * mask, 0.0, 1.0);"));
+        assert!(crystal_frag.contains("R.x * 0.72 + R.y * 0.56"));
+        assert!(crystal_frag.contains("rimOuter * 0.48 + rimRazor * 0.32"));
     }
 }

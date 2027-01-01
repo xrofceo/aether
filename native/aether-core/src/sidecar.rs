@@ -14,6 +14,8 @@ const READY_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const SHUTDOWN_RPC_TIMEOUT: Duration = Duration::from_secs(3);
 const SHUTDOWN_EXIT_TIMEOUT: Duration = Duration::from_millis(2500);
 const MIN_REAL_BINARY_BYTES: u64 = 1024;
+const CORE_BUSY_MESSAGE: &str =
+    "Core directory is busy — close another running Aether edition first";
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -370,6 +372,120 @@ pub fn shared_core_data_dir() -> Result<PathBuf, String> {
     ))
 }
 
+/// Checks whether `aether_core` appears empty/uninitialized while a legacy
+/// data directory (`throne-data`) exists alongside it.
+/// Never modifies or deletes any files.
+pub fn detect_legacy_data_notice(data_dir: &Path) -> Option<String> {
+    let parent = data_dir.parent()?;
+    let legacy_dir = parent.join("throne-data");
+    let legacy_has_data = legacy_dir.is_dir()
+        && std::fs::read_dir(&legacy_dir)
+            .ok()
+            .and_then(|mut it| it.next())
+            .is_some();
+    if !legacy_has_data {
+        return None;
+    }
+
+    let core_config_dir = data_dir.join("config");
+    let core_has_data = core_config_dir.is_dir()
+        && std::fs::read_dir(&core_config_dir)
+            .ok()
+            .and_then(|mut it| it.next())
+            .is_some();
+    if core_has_data {
+        return None;
+    }
+
+    Some(
+        "Legacy Aether Core data folder detected while aether_core is empty; existing data was left untouched."
+            .to_string(),
+    )
+}
+
+#[cfg(windows)]
+fn process_is_core_instance(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return std::io::Error::last_os_error().raw_os_error()
+                == Some(ERROR_ACCESS_DENIED as i32);
+        }
+
+        let mut exit_code: u32 = 0;
+        let alive = GetExitCodeProcess(handle, &mut exit_code) != 0
+            && exit_code == STILL_ACTIVE as u32;
+        if !alive {
+            CloseHandle(handle);
+            return false;
+        }
+
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+        CloseHandle(handle);
+
+        if ok == 0 || len == 0 {
+            return true;
+        }
+
+        let full_path = String::from_utf16_lossy(&buf[..len as usize]);
+        let name = Path::new(&full_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        name == "throne.exe" || name == "thronecore.exe"
+    }
+}
+
+#[cfg(not(windows))]
+fn process_is_core_instance(_pid: u32) -> bool {
+    false
+}
+
+fn lock_holder_busy(data_dir: &Path) -> bool {
+    let lock_path = data_dir.join("config").join(".lock");
+    if !lock_path.exists() {
+        return false;
+    }
+
+    match std::fs::read_to_string(&lock_path) {
+        Ok(contents) => {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&contents) {
+                if let Some(pid) = val.get("pid").and_then(serde_json::Value::as_u64) {
+                    if let Ok(pid_u32) = u32::try_from(pid) {
+                        if process_is_core_instance(pid_u32) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        }
+        Err(err) => {
+            #[cfg(windows)]
+            {
+                use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+                if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) {
+                    return true;
+                }
+            }
+            let _ = err;
+            false
+        }
+    }
+}
+
 /// Strips Windows extended-length verbatim path prefixes (`\\?\` and `\\?\UNC\`)
 /// so external executables, `current_dir`, and `wintun.dll`
 /// always receive standard Win32 paths.
@@ -474,6 +590,10 @@ async fn spawn_and_wait(
         )
     })?;
 
+    if lock_holder_busy(&data_dir) {
+        return Err(CORE_BUSY_MESSAGE.to_string());
+    }
+
     let rpc_port = select_rpc_port()?;
     let core_exe = strip_verbatim_prefix(&bin_dir.join("Throne.exe"));
     let listen_addr = format!("127.0.0.1:{rpc_port}");
@@ -524,7 +644,7 @@ async fn spawn_and_wait(
     let (job, job_object_active): (Option<WinJobObject>, bool) = (None, false);
 
     let key_path = data_dir.join("config").join("api.key");
-    let wait_result = wait_for_ready(&mut child, &key_path, rpc_port).await;
+    let wait_result = wait_for_ready(&mut child, &key_path, rpc_port, &data_dir).await;
 
     match wait_result {
         Ok((client, config)) => {
@@ -553,6 +673,7 @@ async fn wait_for_ready(
     child: &mut Child,
     key_path: &Path,
     rpc_port: u16,
+    data_dir: &Path,
 ) -> Result<(CoreClient, ClientConfig), String> {
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     let mut cached_client: Option<(CoreClient, ClientConfig)> = None;
@@ -563,8 +684,11 @@ async fn wait_for_ready(
             .try_wait()
             .map_err(|err| format!("failed to poll core exit status: {err}"))?
         {
+            if lock_holder_busy(data_dir) {
+                return Err(CORE_BUSY_MESSAGE.to_string());
+            }
             return Err(format!(
-                "Core exited prematurely during startup with {exit_status}"
+                "Aether Core exited prematurely during startup with {exit_status}. If another Aether edition is open, close it first."
             ));
         }
 

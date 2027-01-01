@@ -1,5 +1,5 @@
 use crate::elevation;
-use crate::sidecar::SidecarManager;
+use crate::sidecar::{detect_legacy_data_notice, shared_core_data_dir, SidecarManager};
 use crate::sysproxy::{emergency_disable_sync, install_panic_cleanup_hook, SysProxyManager};
 use crate::updater;
 use serde_json::{json, Map, Value};
@@ -90,6 +90,10 @@ pub struct EngineSnapshot {
     pub testing_latency: bool,
     pub latest_version: Option<String>,
     pub update_available: bool,
+    pub kill_switch: bool,
+    pub auto_connect: bool,
+    pub warp_registered: bool,
+    pub warp_enabled: bool,
 }
 
 struct EngineInner {
@@ -193,6 +197,12 @@ impl AetherEngine {
                 s.core_error = None;
             });
 
+            if let Ok(data_dir) = shared_core_data_dir() {
+                if let Some(msg) = detect_legacy_data_notice(&data_dir) {
+                    push_log(&inner, msg);
+                }
+            }
+
             match inner.sidecar.start().await {
                 Ok(_) => {
                     update_snapshot(&inner, |s| {
@@ -210,6 +220,390 @@ impl AetherEngine {
                         s.core_error = Some(err.clone());
                         s.notice = Some(err);
                     });
+                }
+            }
+        });
+    }
+
+    pub fn restart_core(&self) {
+        self.inner.started.store(true, Ordering::SeqCst);
+        let inner = Arc::clone(&self.inner);
+        self.inner.runtime.spawn(async move {
+            cancel_streams(&inner);
+            let _ = inner.sysproxy.disable();
+            set_connected_since(&inner, false);
+
+            update_snapshot(&inner, |s| {
+                s.core_state = "starting".to_string();
+                s.core_error = None;
+                s.connection_state = "disconnected".to_string();
+                s.sysproxy_enabled = inner.sysproxy.is_enabled();
+                s.down_bps = 0;
+                s.up_bps = 0;
+                s.uptime_secs = 0;
+                s.connections.clear();
+            });
+
+            if let Ok(data_dir) = shared_core_data_dir() {
+                if let Some(msg) = detect_legacy_data_notice(&data_dir) {
+                    push_log(&inner, msg);
+                }
+            }
+
+            match inner.sidecar.restart().await {
+                Ok(_) => {
+                    update_snapshot(&inner, |s| {
+                        s.core_state = "running".to_string();
+                        s.core_error = None;
+                        s.notice = Some("Aether Core restarted.".to_string());
+                    });
+                    if let Ok(client) = inner.sidecar.client() {
+                        refresh_all_async(&inner, &client).await;
+                    }
+                    start_streams(Arc::clone(&inner));
+                }
+                Err(err) => {
+                    update_snapshot(&inner, |s| {
+                        s.core_state = "failed".to_string();
+                        s.core_error = Some(err.clone());
+                        s.notice = Some(err);
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn clear_logs(&self) {
+        self.update_snapshot(|s| {
+            s.logs.clear();
+            s.notice = Some("Logs cleared".to_string());
+        });
+    }
+
+    pub fn add_group(&self, name: String, url: Option<String>) {
+        let inner = Arc::clone(&self.inner);
+        self.inner.runtime.spawn(async move {
+            let trimmed_name = name.trim();
+            if trimmed_name.is_empty() {
+                set_notice(&inner, "Group name is required.");
+                return;
+            }
+
+            let client = match inner.sidecar.client() {
+                Ok(c) => c,
+                Err(e) => {
+                    set_notice(&inner, e);
+                    return;
+                }
+            };
+
+            let mut body = Map::new();
+            body.insert("name".to_string(), Value::String(trimmed_name.to_string()));
+            let mut is_sub = false;
+            if let Some(ref sub_url) = url {
+                let trimmed_url = sub_url.trim();
+                if !trimmed_url.is_empty() {
+                    body.insert("url".to_string(), Value::String(trimmed_url.to_string()));
+                    body.insert("update".to_string(), Value::Bool(true));
+                    is_sub = true;
+                }
+            }
+
+            match client.create_group(Value::Object(body)).await {
+                Ok(_) => {
+                    refresh_all_async(&inner, &client).await;
+                    set_notice(
+                        &inner,
+                        if is_sub {
+                            format!("Subscription group \"{trimmed_name}\" added.")
+                        } else {
+                            format!("Group \"{trimmed_name}\" added.")
+                        },
+                    );
+                }
+                Err(err) => {
+                    set_notice(&inner, format!("Failed to add group: {err}"));
+                }
+            }
+        });
+    }
+
+    pub fn delete_group(&self, id: i64) {
+        let inner = Arc::clone(&self.inner);
+        self.inner.runtime.spawn(async move {
+            let client = match inner.sidecar.client() {
+                Ok(c) => c,
+                Err(e) => {
+                    set_notice(&inner, e);
+                    return;
+                }
+            };
+
+            match client.delete_group(id, true, 30).await {
+                Ok(_) => {
+                    refresh_all_async(&inner, &client).await;
+                    set_notice(&inner, "Group deleted.");
+                }
+                Err(err) => {
+                    set_notice(&inner, format!("Failed to delete group: {err}"));
+                }
+            }
+        });
+    }
+
+    pub fn create_route_profile(&self, name: String) {
+        let inner = Arc::clone(&self.inner);
+        self.inner.runtime.spawn(async move {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                set_notice(&inner, "Routing profile name is required.");
+                return;
+            }
+
+            let client = match inner.sidecar.client() {
+                Ok(c) => c,
+                Err(e) => {
+                    set_notice(&inner, e);
+                    return;
+                }
+            };
+
+            let body = json!({
+                "kind": "rules",
+                "name": trimmed,
+                "default_outbound": -1,
+            });
+
+            match client.create_route(body).await {
+                Ok(_) => {
+                    refresh_routes_async(&inner, &client).await;
+                    set_notice(&inner, format!("Routing profile \"{trimmed}\" created."));
+                }
+                Err(err) => {
+                    set_notice(&inner, format!("Failed to create routing profile: {err}"));
+                }
+            }
+        });
+    }
+
+    pub fn update_route_simple(
+        &self,
+        route_id: i64,
+        direct: String,
+        proxy: String,
+        block: String,
+        default_outbound: i64,
+    ) {
+        let inner = Arc::clone(&self.inner);
+        self.inner.runtime.spawn(async move {
+            let client = match inner.sidecar.client() {
+                Ok(c) => c,
+                Err(e) => {
+                    set_notice(&inner, e);
+                    return;
+                }
+            };
+
+            let mut simple_obj = Map::new();
+            simple_obj.insert("direct".to_string(), Value::String(direct));
+            simple_obj.insert("proxy".to_string(), Value::String(proxy));
+            simple_obj.insert("block".to_string(), Value::String(block));
+
+            let mut body = Map::new();
+            body.insert("simple".to_string(), Value::Object(simple_obj));
+            body.insert("default_outbound".to_string(), json!(default_outbound));
+
+            match client.update_route(route_id, Value::Object(body)).await {
+                Ok(val) => {
+                    let restart_needed = val
+                        .get("restart_needed")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if restart_needed {
+                        if let Ok(status) = client.get_status().await {
+                            if status.state == "running" {
+                                if let Some(running) = status.profile {
+                                    let _ = client.connect_profile(running.id, true, 30).await;
+                                }
+                            }
+                        }
+                    }
+                    refresh_routes_async(&inner, &client).await;
+                    set_notice(&inner, "Routing profile updated.");
+                }
+                Err(err) => {
+                    set_notice(&inner, format!("Failed to update routing profile: {err}"));
+                }
+            }
+        });
+    }
+
+    pub fn toggle_allow_lan(&self) {
+        let inner = Arc::clone(&self.inner);
+        self.inner.runtime.spawn(async move {
+            let client = match inner.sidecar.client() {
+                Ok(c) => c,
+                Err(e) => {
+                    set_notice(&inner, e);
+                    return;
+                }
+            };
+
+            let current = inner
+                .snapshot
+                .lock()
+                .map(|s| s.allow_lan)
+                .unwrap_or(false);
+            let target = !current;
+            let addr = if target { "0.0.0.0" } else { "127.0.0.1" };
+            let mut patch = Map::new();
+            patch.insert(
+                "inbound_address".to_string(),
+                Value::String(addr.to_string()),
+            );
+
+            match client.put_settings(patch).await {
+                Ok(resp) => {
+                    let actual = resp
+                        .settings
+                        .get("inbound_address")
+                        .and_then(Value::as_str)
+                        .map(|a| a == "0.0.0.0" || a == "::")
+                        .unwrap_or(target);
+                    update_snapshot(&inner, |s| {
+                        s.allow_lan = actual;
+                        s.notice = Some(if actual {
+                            "LAN sharing enabled".to_string()
+                        } else {
+                            "LAN sharing disabled".to_string()
+                        });
+                    });
+                }
+                Err(err) => {
+                    set_notice(&inner, format!("Failed to toggle LAN sharing: {err}"));
+                }
+            }
+        });
+    }
+
+    pub fn toggle_kill_switch(&self) {
+        let inner = Arc::clone(&self.inner);
+        self.inner.runtime.spawn(async move {
+            let client = match inner.sidecar.client() {
+                Ok(c) => c,
+                Err(e) => {
+                    set_notice(&inner, e);
+                    return;
+                }
+            };
+
+            let current = inner
+                .snapshot
+                .lock()
+                .map(|s| s.kill_switch)
+                .unwrap_or(false);
+            let target = !current;
+            let mut patch = Map::new();
+            patch.insert("kill_switch".to_string(), Value::Bool(target));
+
+            match client.put_settings(patch).await {
+                Ok(resp) => {
+                    let actual = resp
+                        .settings
+                        .get("kill_switch")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(target);
+                    update_snapshot(&inner, |s| {
+                        s.kill_switch = actual;
+                        s.notice = Some(if actual {
+                            "Kill switch enabled".to_string()
+                        } else {
+                            "Kill switch disabled".to_string()
+                        });
+                    });
+                }
+                Err(err) => {
+                    set_notice(&inner, format!("Failed to toggle kill switch: {err}"));
+                }
+            }
+        });
+    }
+
+    pub fn toggle_auto_connect(&self) {
+        let inner = Arc::clone(&self.inner);
+        self.inner.runtime.spawn(async move {
+            let client = match inner.sidecar.client() {
+                Ok(c) => c,
+                Err(e) => {
+                    set_notice(&inner, e);
+                    return;
+                }
+            };
+
+            let current = inner
+                .snapshot
+                .lock()
+                .map(|s| s.auto_connect)
+                .unwrap_or(false);
+            let target = !current;
+            let mut patch = Map::new();
+            patch.insert("remember_enable".to_string(), Value::Bool(target));
+
+            match client.put_settings(patch).await {
+                Ok(resp) => {
+                    let actual = resp
+                        .settings
+                        .get("remember_enable")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(target);
+                    update_snapshot(&inner, |s| {
+                        s.auto_connect = actual;
+                        s.notice = Some(if actual {
+                            "Auto-connect enabled".to_string()
+                        } else {
+                            "Auto-connect disabled".to_string()
+                        });
+                    });
+                }
+                Err(err) => {
+                    set_notice(&inner, format!("Failed to toggle auto-connect: {err}"));
+                }
+            }
+        });
+    }
+
+    pub fn register_warp(&self) {
+        let inner = Arc::clone(&self.inner);
+        self.inner.runtime.spawn(async move {
+            let client = match inner.sidecar.client() {
+                Ok(c) => c,
+                Err(e) => {
+                    set_notice(&inner, e);
+                    return;
+                }
+            };
+
+            set_notice(&inner, "Registering WARP...");
+            match client.register_warp(None, true).await {
+                Ok(val) => {
+                    let warp: core_client::WarpStatus =
+                        serde_json::from_value(val).unwrap_or_default();
+                    update_snapshot(&inner, |s| {
+                        s.warp_registered = warp.configured;
+                        s.warp_enabled = warp.enabled;
+                        s.notice = Some(if warp.configured {
+                            if warp.endpoint.is_empty() {
+                                "WARP registered.".to_string()
+                            } else {
+                                format!("WARP registered ({}).", warp.endpoint)
+                            }
+                        } else {
+                            "WARP registration completed without active config.".to_string()
+                        });
+                    });
+                }
+                Err(err) => {
+                    set_notice(&inner, format!("WARP registration failed: {err}"));
                 }
             }
         });
@@ -699,6 +1093,16 @@ fn set_notice(inner: &EngineInner, msg: impl Into<String>) {
     update_snapshot(inner, |s| s.notice = Some(text));
 }
 
+fn push_log(inner: &EngineInner, line: String) {
+    update_snapshot(inner, |s| {
+        s.logs.push(line);
+        if s.logs.len() > MAX_LOG_LINES {
+            let excess = s.logs.len() - MAX_LOG_LINES;
+            s.logs.drain(0..excess);
+        }
+    });
+}
+
 fn set_connected_since(inner: &EngineInner, is_connected: bool) {
     if let Ok(mut guard) = inner.connected_since.lock() {
         if is_connected {
@@ -1000,6 +1404,32 @@ async fn refresh_all_async(inner: &EngineInner, client: &CoreClient) {
     refresh_groups_async(inner, client).await;
     refresh_profiles_async(inner, client).await;
     refresh_routes_async(inner, client).await;
+    refresh_settings_and_warp_async(inner, client).await;
+}
+
+async fn refresh_settings_and_warp_async(inner: &EngineInner, client: &CoreClient) {
+    let settings = client.get_settings().await.ok();
+    let warp = client.get_warp().await.ok();
+    if settings.is_none() && warp.is_none() {
+        return;
+    }
+    update_snapshot(inner, |s| {
+        if let Some(ref map) = settings {
+            if let Some(ks) = map.get("kill_switch").and_then(Value::as_bool) {
+                s.kill_switch = ks;
+            }
+            if let Some(auto) = map.get("remember_enable").and_then(Value::as_bool) {
+                s.auto_connect = auto;
+            }
+            if let Some(addr) = map.get("inbound_address").and_then(Value::as_str) {
+                s.allow_lan = addr == "0.0.0.0" || addr == "::";
+            }
+        }
+        if let Some(ref w) = warp {
+            s.warp_registered = w.configured;
+            s.warp_enabled = w.enabled;
+        }
+    });
 }
 
 async fn refresh_groups_async(inner: &EngineInner, client: &CoreClient) {
@@ -1094,6 +1524,11 @@ fn apply_status(inner: &EngineInner, status: &CoreStatus) {
         s.tun_enabled = status.tun;
         s.sysproxy_enabled = sysproxy_enabled;
         s.uptime_secs = uptime;
+        if let Some(ref ib) = status.inbound {
+            if !ib.address.is_empty() {
+                s.allow_lan = ib.address == "0.0.0.0" || ib.address == "::";
+            }
+        }
         if let Some(ref p) = status.profile {
             s.active_profile_id = Some(p.id);
             s.active_profile_name = format_display_name(p);
