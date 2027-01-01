@@ -285,7 +285,7 @@ impl SidecarManager {
             &app.path()
                 .app_local_data_dir()
                 .map_err(|err| format!("failed to resolve app_local_data_dir: {err}"))?
-                .join("throne-data"),
+                .join("aether_core"),
         );
 
         self.set_status(SidecarStatus {

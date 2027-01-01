@@ -363,10 +363,10 @@ pub fn shared_app_data_dir() -> Result<PathBuf, String> {
     Ok(strip_verbatim_prefix(&base.join(SHARED_APP_ID)))
 }
 
-/// Returns `%LOCALAPPDATA%\app.aether.vpn\throne-data`.
+/// Returns `%LOCALAPPDATA%\app.aether.vpn\aether_core`.
 pub fn shared_core_data_dir() -> Result<PathBuf, String> {
     Ok(strip_verbatim_prefix(
-        &shared_app_data_dir()?.join("throne-data"),
+        &shared_app_data_dir()?.join("aether_core"),
     ))
 }
 
