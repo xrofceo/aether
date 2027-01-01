@@ -2,6 +2,7 @@ pub mod commands;
 pub mod elevation;
 pub mod screen_qr;
 pub mod sidecar;
+pub mod smart_tools;
 pub mod sysproxy;
 pub mod system_features;
 pub mod tray;
@@ -141,6 +142,9 @@ pub fn run() {
             system_features::fetch_subscription_info,
             system_features::set_window_backdrop,
             screen_qr::capture_screen_rgba,
+            smart_tools::show_windows_notification,
+            smart_tools::get_foreground_process_name,
+            smart_tools::probe_proxy_throughput,
             tray::update_tray_state,
             commands::core_get_status,
             commands::core_connect,

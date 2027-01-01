@@ -10,6 +10,8 @@ import {
   type SpeedtestResultDto,
 } from '../../lib/windowBridge';
 import { AETHER_EASE_VELVET, AETHER_SPRING_SNAPPY } from '../../motion/presets';
+import { useClipboardWatcherEnabled } from '../ClipboardToast';
+import { SmartProfilesSection } from './SmartProfilesSection';
 
 interface HairlineToggleProps {
   checked: boolean;
@@ -124,6 +126,7 @@ export function SettingsTab() {
     resumeFromPause,
   } = useFeatures();
   const { locale, setLocale, t } = useI18n();
+  const [clipboardWatcherEnabled, setClipboardWatcherEnabled] = useClipboardWatcherEnabled();
   const prefersReducedMotion = Boolean(useReducedMotion());
 
   const [diagResult, setDiagResult] = useState<IpDiagnosticsDto | null>(null);
@@ -630,6 +633,24 @@ export function SettingsTab() {
           ) : null
         }
       />
+
+      <SettingRow
+        title={locale === 'ru' ? 'Автоимпорт из буфера обмена' : 'Clipboard Watcher'}
+        description={
+          locale === 'ru'
+            ? 'Предлагать импорт скопированных ссылок и подписок при возврате в окно'
+            : 'Offer to import copied node, subscription, or share links when focused'
+        }
+        control={
+          <HairlineToggle
+            checked={clipboardWatcherEnabled}
+            onChange={() => setClipboardWatcherEnabled(!clipboardWatcherEnabled)}
+            label={locale === 'ru' ? 'Автоимпорт из буфера обмена' : 'Clipboard Watcher'}
+          />
+        }
+      />
+
+      <SmartProfilesSection />
 
       <SettingRow
         title="Core Maintenance"

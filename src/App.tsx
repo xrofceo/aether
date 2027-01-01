@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
 import { AnimatePresence, MotionConfig } from 'framer-motion';
 import {
   BrowserPreviewFrame,
@@ -6,10 +6,12 @@ import {
   CompactPane,
   Titlebar,
 } from './components';
+import { ClipboardToast } from './components/ClipboardToast';
 import { MiniPill } from './components/MiniPill';
 import { QrModal } from './components/QrModal';
-import { parseQrPayload } from './lib/qrScreenScan';
+import { deriveSubscriptionName, parseQrPayload } from './lib/qrScreenScan';
 import { ProWorkspace } from './components/pro';
+import { useSmartProfilesRunner } from './components/pro/SmartProfilesSection';
 import { LocaleProvider } from './i18n';
 import { AetherProvider, useAether } from './state/AetherContext';
 import { FeaturesProvider, useFeatures } from './state/FeaturesContext';
@@ -29,8 +31,73 @@ function AetherShell() {
     toggleConnection,
     importProfile,
     addGroup,
+    createRouteProfile,
+    updateRouteSimple,
+    setActiveRouteProfile,
+    notify,
   } = useAether();
   const { pauseLabel, qrModal, closeQr, rememberSubscriptionUrl } = useFeatures();
+
+  // Keep Smart Profiles active across Compact, Pro, and Mini Pill views.
+  useSmartProfilesRunner();
+
+  const handleImportRaw = useCallback(
+    async (raw: string) => {
+      const parsed = parseQrPayload(raw);
+      if (parsed.kind === 'bundle') {
+        const { bundle } = parsed;
+        if (bundle.subUrl) {
+          await addGroup(
+            bundle.name || deriveSubscriptionName(bundle.subUrl),
+            bundle.subUrl,
+          );
+          rememberSubscriptionUrl(groups.length + 1, bundle.subUrl);
+        } else if (bundle.nodeUri) {
+          await importProfile(bundle.nodeUri);
+        }
+        if (bundle.routeName && bundle.simple) {
+          const created = await createRouteProfile(
+            bundle.routeName,
+            bundle.defaultOutbound ?? -1,
+          );
+          if (created) {
+            await updateRouteSimple(
+              created.id,
+              {
+                proxy: bundle.simple.proxy,
+                direct: bundle.simple.direct,
+                block: bundle.simple.block,
+                warpBypass: bundle.simple.warpBypass,
+              },
+              bundle.defaultOutbound ?? -1,
+            );
+            await setActiveRouteProfile(created.id);
+          }
+        }
+        notify(`Imported bundle: ${bundle.name}`);
+        return;
+      }
+
+      if (parsed.kind === 'subscription') {
+        await addGroup(parsed.name, parsed.url);
+        rememberSubscriptionUrl(groups.length + 1, parsed.url);
+      } else if (parsed.kind === 'profile') {
+        await importProfile(parsed.uri);
+      } else {
+        await importProfile(raw);
+      }
+    },
+    [
+      addGroup,
+      createRouteProfile,
+      groups.length,
+      importProfile,
+      notify,
+      rememberSubscriptionUrl,
+      setActiveRouteProfile,
+      updateRouteSimple,
+    ],
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -92,6 +159,7 @@ function AetherShell() {
         </div>
 
         <CommandPalette />
+        <ClipboardToast onImportRaw={handleImportRaw} />
         <QrModal
           open={qrModal.open}
           initialMode={qrModal.initialMode}
@@ -99,15 +167,7 @@ function AetherShell() {
           shareLink={qrModal.shareLink}
           onClose={closeQr}
           onImportUri={async (raw) => {
-            const parsed = parseQrPayload(raw);
-            if (parsed.kind === 'subscription') {
-              await addGroup(parsed.name, parsed.url);
-              rememberSubscriptionUrl(groups.length + 1, parsed.url);
-            } else if (parsed.kind === 'profile') {
-              await importProfile(parsed.uri);
-            } else {
-              await importProfile(raw);
-            }
+            await handleImportRaw(raw);
             closeQr();
           }}
         />

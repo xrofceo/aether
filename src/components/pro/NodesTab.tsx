@@ -1,17 +1,77 @@
-import { memo, useMemo, type KeyboardEvent, type MouseEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { motion, useReducedMotion } from 'framer-motion';
 import { QrCode, Star } from 'lucide-react';
+import { getCoreAdapter } from '../../api';
 import { getLatencyDotColor, useAether } from '../../state/AetherContext';
 import { useFeatures } from '../../state/FeaturesContext';
 import { useTheme } from '../../state/ThemeContext';
 import { useI18n } from '../../i18n';
 import { isTauriEnv } from '../../lib/windowBridge';
 import type { Profile } from '../../api/coreAdapter';
+import { PingSparkline, computeJitterAndLoss } from './PingSparkline';
 import {
   AETHER_EASE_VELVET,
   ROW_CASCADE_CONTAINER,
   ROW_CASCADE_ITEM,
 } from '../../motion/presets';
+
+const PING_HISTORY_KEY = 'aether.pingHistory.v1';
+const MAX_PING_SAMPLES = 20;
+const THROUGHPUT_BYTES = 2_000_000;
+const TUNNEL_SETTLE_MS = 1200;
+
+interface ProxyThroughputDto {
+  downloadMbps: number;
+  durationMs: number;
+  bytesDownloaded: number;
+  error: string | null;
+}
+
+interface ThroughputResult {
+  mbps: number;
+  error: string | null;
+}
+
+type PingHistoryMap = Record<number, number[]>;
+
+function loadPingHistory(): PingHistoryMap {
+  try {
+    const raw = window.localStorage.getItem(PING_HISTORY_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const result: PingHistoryMap = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const id = Number(k);
+      if (!Number.isFinite(id) || !Array.isArray(v)) continue;
+      result[id] = v
+        .filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+        .slice(-MAX_PING_SAMPLES);
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function savePingHistory(history: PingHistoryMap): void {
+  try {
+    window.localStorage.setItem(PING_HISTORY_KEY, JSON.stringify(history));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function formatMbps(mbps: number, isRu: boolean): string {
+  const value = mbps >= 100 ? Math.round(mbps) : Math.round(mbps * 10) / 10;
+  return isRu ? `${value} Мб/с` : `${value} Mb/s`;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
 
 interface NodeRowProps {
   profile: Profile;
@@ -21,6 +81,9 @@ interface NodeRowProps {
   isFavorite: boolean;
   testingLatency: boolean;
   compact: boolean;
+  pingHistory: number[];
+  throughput?: ThroughputResult;
+  isRu: boolean;
   onSelect: (profileId: number) => void;
   onToggleFavorite: (profileId: number) => void;
   onShowQr?: (profile: Profile) => void;
@@ -37,6 +100,9 @@ const NodeRow = memo(function NodeRow({
   isFavorite,
   testingLatency,
   compact,
+  pingHistory,
+  throughput,
+  isRu,
   onSelect,
   onToggleFavorite,
   onShowQr,
@@ -45,6 +111,16 @@ const NodeRow = memo(function NodeRow({
   reducedMotion,
 }: NodeRowProps) {
   const dotColor = getLatencyDotColor(profile.latencyMs);
+  const hasSparkline = pingHistory.length >= 2;
+  const jitterHint = useMemo(() => {
+    if (!hasSparkline) return undefined;
+    const stats = computeJitterAndLoss(pingHistory);
+    if (stats.jitter === null && stats.lossPct === 0) return undefined;
+    const unit = isRu ? 'мс' : 'ms';
+    return isRu
+      ? `джиттер ${stats.jitter ?? '—'}${unit} · потери ${stats.lossPct}%`
+      : `jitter ${stats.jitter ?? '—'}${unit} · loss ${stats.lossPct}%`;
+  }, [hasSparkline, isRu, pingHistory]);
 
   // Direct DOM CSS variable update — ZERO React re-renders on mouse move!
   const handleMouseMove = (event: MouseEvent<HTMLDivElement>) => {
@@ -83,9 +159,9 @@ const NodeRow = memo(function NodeRow({
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
       data-node-index={index}
-      className={`group grid grid-cols-[minmax(180px,1.35fr)_minmax(110px,1fr)_72px] ${
+      className={`group grid grid-cols-[minmax(160px,1.25fr)_minmax(96px,0.9fr)_minmax(72px,auto)] ${
         compact ? 'h-[38px]' : 'h-[48px]'
-      } items-center rounded-[8px] px-2 -mx-2 relative overflow-hidden cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-rim-bright)] ${
+      } items-center gap-2 rounded-[8px] px-2 -mx-2 relative overflow-hidden cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-rim-bright)] ${
         isSelected ? 'bg-[var(--surface-glass-hover)]' : 'bg-transparent'
       }`}
     >
@@ -171,8 +247,11 @@ const NodeRow = memo(function NodeRow({
         )}
       </div>
 
-      {/* Column 3: right-aligned tabular latency + sweep shimmer */}
-      <div className="text-right relative z-10 overflow-hidden py-1">
+      {/* Column 3: optional throughput badge + sparkline + right-aligned tabular latency */}
+      <div
+        className="flex items-center justify-end gap-2.5 relative z-10 overflow-hidden py-1 shrink-0"
+        title={jitterHint}
+      >
         {testingLatency && !reducedMotion && (
           <motion.span
             aria-hidden="true"
@@ -187,12 +266,33 @@ const NodeRow = memo(function NodeRow({
             className="pointer-events-none absolute inset-y-0 w-10 bg-gradient-to-r from-transparent via-white/[0.16] to-transparent"
           />
         )}
+        {throughput && (
+          <span
+            title={throughput.error ?? undefined}
+            className={`text-[10.5px] font-normal tracking-[0.01em] tabular-nums whitespace-nowrap ${
+              throughput.error
+                ? 'text-[#C06C6C]/80'
+                : 'text-[#4EA885]/90'
+            }`}
+          >
+            {throughput.error ? 'err' : formatMbps(throughput.mbps, isRu)}
+          </span>
+        )}
+        {hasSparkline && (
+          <PingSparkline samples={pingHistory} className="opacity-80 group-hover:opacity-100 transition-opacity" />
+        )}
         <span
-          className={`text-[12.5px] font-normal tracking-[0.01em] tabular-nums transition-opacity duration-200 ${
+          className={`text-[12.5px] font-normal tracking-[0.01em] tabular-nums min-w-[42px] text-right transition-opacity duration-200 ${
             testingLatency ? 'text-[#6E6E78]' : 'text-[#8E8E98]'
           }`}
         >
-          {profile.latencyMs === null ? '—' : `${profile.latencyMs}ms`}
+          {profile.latencyMs === null
+            ? '—'
+            : profile.latencyMs <= 0
+              ? isRu
+                ? 'тайм.'
+                : 'timeout'
+              : `${profile.latencyMs}ms`}
         </span>
       </div>
     </motion.div>
@@ -215,13 +315,218 @@ export function NodesTab({ onOpenImport }: NodesTabProps) {
     selectProfile,
     deleteProfile,
     setActiveTab,
+    notify,
   } = useAether();
   const { settings: themeSettings } = useTheme();
   const { isFavorite, toggleFavorite, openQrShow, openQrScan } = useFeatures();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isRu = locale === 'ru';
   const prefersReducedMotion = Boolean(useReducedMotion());
   const nativeMode = isTauriEnv();
   const isCompactDensity = themeSettings.rowDensity === 'compact';
+  const api = useMemo(() => getCoreAdapter(), []);
+
+  const [pingHistory, setPingHistory] = useState<PingHistoryMap>(loadPingHistory);
+  const [benchmarking, setBenchmarking] = useState(false);
+  const [benchmarkProgress, setBenchmarkProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
+  const [throughputMap, setThroughputMap] = useState<Record<number, ThroughputResult>>({});
+
+  const prevTestingRef = useRef<boolean>(testingLatency);
+  const prevLatenciesRef = useRef<Record<number, number | null>>({});
+  const cancelBenchmarkRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelBenchmarkRef.current = true;
+    };
+  }, []);
+
+  // Seed initial sample once for nodes that already have a ping so the first test reveals sparklines.
+  useEffect(() => {
+    setPingHistory((prev) => {
+      let changed = false;
+      const next: PingHistoryMap = { ...prev };
+      for (const p of profiles) {
+        if (p.latencyMs !== null && (!next[p.id] || next[p.id].length === 0)) {
+          next[p.id] = [p.latencyMs];
+          changed = true;
+        }
+      }
+      if (changed) savePingHistory(next);
+      return changed ? next : prev;
+    });
+  }, [profiles]);
+
+  // Record a ping sample whenever a latency sweep completes (testingLatency: true -> false).
+  useEffect(() => {
+    const wasTesting = prevTestingRef.current;
+    prevTestingRef.current = testingLatency;
+
+    if (wasTesting && !testingLatency) {
+      setPingHistory((prev) => {
+        let changed = false;
+        const next: PingHistoryMap = { ...prev };
+        for (const p of profiles) {
+          if (p.latencyMs === null) continue;
+          const arr = next[p.id] ? [...next[p.id], p.latencyMs] : [p.latencyMs];
+          next[p.id] = arr.slice(-MAX_PING_SAMPLES);
+          prevLatenciesRef.current[p.id] = p.latencyMs;
+          changed = true;
+        }
+        if (changed) savePingHistory(next);
+        return changed ? next : prev;
+      });
+    } else if (!testingLatency) {
+      // Capture direct latency changes outside sweeps (avoiding initial mount dupes).
+      const prevMap = prevLatenciesRef.current;
+      const updates: Array<{ id: number; ms: number }> = [];
+      for (const p of profiles) {
+        const hadPrev = p.id in prevMap;
+        const prevVal = prevMap[p.id];
+        prevMap[p.id] = p.latencyMs;
+        if (hadPrev && p.latencyMs !== null && prevVal !== p.latencyMs) {
+          updates.push({ id: p.id, ms: p.latencyMs });
+        }
+      }
+      if (updates.length > 0) {
+        setPingHistory((prev) => {
+          const next: PingHistoryMap = { ...prev };
+          for (const u of updates) {
+            const arr = next[u.id] ? [...next[u.id], u.ms] : [u.ms];
+            next[u.id] = arr.slice(-MAX_PING_SAMPLES);
+          }
+          savePingHistory(next);
+          return next;
+        });
+      }
+    }
+  }, [profiles, testingLatency]);
+
+  const handleBenchmark = useCallback(async () => {
+    if (benchmarking) {
+      cancelBenchmarkRef.current = true;
+      return;
+    }
+    if (testingLatency || selectingOptimal || profiles.length === 0) return;
+
+    cancelBenchmarkRef.current = false;
+    setBenchmarking(true);
+    setBenchmarkProgress({ current: 0, total: Math.min(5, profiles.length) });
+
+    try {
+      let currentProfiles = profiles;
+      const hasRecentPing = currentProfiles.some(
+        (p) => p.latencyMs !== null && p.latencyMs > 0,
+      );
+      if (!hasRecentPing) {
+        await runLatencyTest();
+        if (cancelBenchmarkRef.current || !mountedRef.current) return;
+        currentProfiles = await api.listProfiles();
+      }
+
+      const candidates = currentProfiles
+        .filter((p) => p.latencyMs !== null && p.latencyMs > 0)
+        .sort((a, b) => (a.latencyMs ?? 99999) - (b.latencyMs ?? 99999))
+        .slice(0, 5);
+
+      if (candidates.length === 0) {
+        notify(isRu ? 'Нет доступных серверов' : 'No reachable servers found');
+        return;
+      }
+
+      const results: Array<{ profile: Profile; mbps: number }> = [];
+
+      for (let i = 0; i < candidates.length; i += 1) {
+        if (cancelBenchmarkRef.current || !mountedRef.current) break;
+        const node = candidates[i];
+        setBenchmarkProgress({ current: i + 1, total: candidates.length });
+
+        if (nativeMode) {
+          try {
+            await api.connect(node.id);
+            await sleep(TUNNEL_SETTLE_MS);
+            if (cancelBenchmarkRef.current || !mountedRef.current) break;
+
+            const probe = await invoke<ProxyThroughputDto>('probe_proxy_throughput', {
+              port: null,
+              bytes: THROUGHPUT_BYTES,
+            });
+
+            if (probe.error || probe.downloadMbps <= 0) {
+              setThroughputMap((prev) => ({
+                ...prev,
+                [node.id]: { mbps: 0, error: probe.error ?? 'Probe failed' },
+              }));
+            } else {
+              setThroughputMap((prev) => ({
+                ...prev,
+                [node.id]: { mbps: probe.downloadMbps, error: null },
+              }));
+              results.push({ profile: node, mbps: probe.downloadMbps });
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Probe failed';
+            setThroughputMap((prev) => ({
+              ...prev,
+              [node.id]: { mbps: 0, error: msg },
+            }));
+          }
+        } else {
+          await sleep(520 + Math.random() * 240);
+          if (cancelBenchmarkRef.current || !mountedRef.current) break;
+          const lat = Math.max(20, node.latencyMs ?? 80);
+          const simulated =
+            Math.round(
+              Math.max(22, Math.min(480, (3200 / lat) * (0.72 + Math.random() * 0.65))) * 10,
+            ) / 10;
+          setThroughputMap((prev) => ({
+            ...prev,
+            [node.id]: { mbps: simulated, error: null },
+          }));
+          results.push({ profile: node, mbps: simulated });
+        }
+      }
+
+      if (cancelBenchmarkRef.current) {
+        notify(isRu ? 'Замер отменён' : 'Speed test cancelled');
+        return;
+      }
+
+      if (results.length > 0 && mountedRef.current) {
+        results.sort((a, b) => b.mbps - a.mbps);
+        const best = results[0];
+        await api.connect(best.profile.id);
+        notify(
+          isRu
+            ? `Самый быстрый: ${best.profile.name} · ${formatMbps(best.mbps, true)}`
+            : `Fastest: ${best.profile.name} · ${formatMbps(best.mbps, false)}`,
+        );
+      } else {
+        notify(isRu ? 'Не удалось измерить скорость' : 'Throughput probe failed');
+      }
+    } finally {
+      if (mountedRef.current) {
+        setBenchmarking(false);
+        setBenchmarkProgress(null);
+      }
+    }
+  }, [
+    api,
+    benchmarking,
+    isRu,
+    nativeMode,
+    notify,
+    profiles,
+    runLatencyTest,
+    selectingOptimal,
+    testingLatency,
+  ]);
 
   // Pin favorites to top while preserving every single profile (never hiding/removing entries)
   const orderedProfiles = useMemo(() => {
@@ -277,9 +582,39 @@ export function NodesTab({ onOpenImport }: NodesTabProps) {
               {profiles.length} {profiles.length === 1 ? 'server' : 'servers'}
             </span>
             <div className="flex items-center gap-4">
+              {benchmarking ? (
+                <button
+                  type="button"
+                  onClick={() => void handleBenchmark()}
+                  title={isRu ? 'Нажмите для отмены замера' : 'Click to cancel speed test'}
+                  className="text-[11.5px] font-normal tabular-nums text-[var(--text-secondary)] hover:text-[#C06C6C] transition-colors"
+                >
+                  {isRu
+                    ? `Замер ${benchmarkProgress?.current ?? 0}/${benchmarkProgress?.total ?? 5} · ×`
+                    : `Testing ${benchmarkProgress?.current ?? 0}/${benchmarkProgress?.total ?? 5} · ×`}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={testingLatency || selectingOptimal}
+                  onClick={() => void handleBenchmark()}
+                  title={
+                    isRu
+                      ? 'Измерить скорость топ-5 серверов и выбрать самый быстрый'
+                      : 'Benchmark top 5 lowest-latency servers and connect to the fastest'
+                  }
+                  className={`text-[11.5px] font-normal transition-colors ${
+                    testingLatency || selectingOptimal
+                      ? 'text-[var(--text-dim)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {isRu ? 'Замер' : 'Speed'}
+                </button>
+              )}
               <button
                 type="button"
-                disabled={testingLatency || selectingOptimal}
+                disabled={testingLatency || selectingOptimal || benchmarking}
                 onClick={() => void selectOptimalAndConnect()}
                 title="Пинговать все серверы и подключиться к самому быстрому"
                 style={
@@ -288,7 +623,7 @@ export function NodesTab({ onOpenImport }: NodesTabProps) {
                     : { color: 'var(--accent-color)' }
                 }
                 className={`text-[11.5px] font-normal transition-opacity ${
-                  selectingOptimal || testingLatency
+                  selectingOptimal || testingLatency || benchmarking
                     ? 'text-[var(--text-muted)] opacity-55'
                     : 'opacity-85 hover:opacity-100'
                 }`}
@@ -297,10 +632,10 @@ export function NodesTab({ onOpenImport }: NodesTabProps) {
               </button>
               <button
                 type="button"
-                disabled={testingLatency || selectingOptimal}
+                disabled={testingLatency || selectingOptimal || benchmarking}
                 onClick={() => void runLatencyTest()}
                 className={`text-[11.5px] font-normal transition-colors ${
-                  testingLatency
+                  testingLatency || benchmarking
                     ? 'text-[var(--text-dim)]'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
@@ -336,6 +671,9 @@ export function NodesTab({ onOpenImport }: NodesTabProps) {
                   isFavorite={isFavorite(profile.id)}
                   testingLatency={testingLatency}
                   compact={isCompactDensity}
+                  pingHistory={pingHistory[profile.id] ?? []}
+                  throughput={throughputMap[profile.id]}
+                  isRu={isRu}
                   onSelect={(id) => void selectProfile(id)}
                   onToggleFavorite={toggleFavorite}
                   onShowQr={(p) =>

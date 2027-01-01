@@ -1,12 +1,93 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { QrCode, ScanLine } from 'lucide-react';
 import { useAether } from '../../state/AetherContext';
 import { useFeatures } from '../../state/FeaturesContext';
 import { useI18n } from '../../i18n';
 import { parseQrPayload, scanQrFromScreen } from '../../lib/qrScreenScan';
-import { isTauriEnv } from '../../lib/windowBridge';
+import { isTauriEnv, type SubscriptionUserInfoDto } from '../../lib/windowBridge';
 import { AETHER_EASE_VELVET } from '../../motion/presets';
+
+const SUB_ALERTS_KEY = 'aether.subAlerts.v1';
+const ALERT_COOLDOWN_MS = 86_400_000; // 24 hours
+const LOW_TRAFFIC_BYTES = 5 * 1_073_741_824; // 5 GB
+const LOW_DAYS_THRESHOLD = 3;
+
+interface SubAlert {
+  level: 'warning' | 'critical';
+  label: string;
+  body: string;
+}
+
+function getDaysRemaining(expireUnix: number | null): number | null {
+  if (!expireUnix) return null;
+  return Math.ceil((expireUnix * 1000 - Date.now()) / 86_400_000);
+}
+
+function computeSubAlert(
+  subInfo: SubscriptionUserInfoDto | undefined,
+  isRu: boolean,
+): SubAlert | null {
+  if (!subInfo) return null;
+
+  const daysLeft = getDaysRemaining(subInfo.expireUnix);
+  const usedBytes = subInfo.uploadBytes + subInfo.downloadBytes;
+  const totalBytes = subInfo.totalBytes;
+  const remainingBytes = totalBytes > 0 ? Math.max(0, totalBytes - usedBytes) : null;
+
+  const parts: string[] = [];
+  let level: 'warning' | 'critical' = 'warning';
+
+  if (daysLeft !== null && daysLeft <= LOW_DAYS_THRESHOLD) {
+    if (daysLeft < 0) {
+      level = 'critical';
+      parts.push(isRu ? 'Истекла' : 'Expired');
+    } else if (daysLeft === 0) {
+      level = 'warning';
+      parts.push(isRu ? 'Истекает сегодня' : 'Expires today');
+    } else {
+      parts.push(isRu ? `Осталось ${daysLeft} дн.` : `${daysLeft}d left`);
+    }
+  }
+
+  if (remainingBytes !== null && remainingBytes <= LOW_TRAFFIC_BYTES) {
+    if (remainingBytes <= 0) {
+      level = 'critical';
+      parts.push(isRu ? 'Трафик исчерпан' : '0 GB left');
+    } else {
+      const gb = (remainingBytes / 1_073_741_824).toFixed(1);
+      parts.push(isRu ? `Осталось ${gb} ГБ` : `${gb} GB left`);
+    }
+  }
+
+  if (parts.length === 0) return null;
+  const joined = parts.join(' · ');
+  return { level, label: joined, body: joined };
+}
+
+function loadAlertTimestamps(): Record<string, number> {
+  try {
+    const raw = window.localStorage.getItem(SUB_ALERTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveAlertTimestamps(map: Record<string, number>): void {
+  try {
+    window.localStorage.setItem(SUB_ALERTS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function formatGb(bytes: number): string {
   if (bytes <= 0) return '0 GB';
@@ -36,7 +117,8 @@ function formatRelativeTime(isoString?: string): string {
 export function SubscriptionsTab() {
   const { groups, updateSubscription, addGroup, deleteGroup, importProfile, notify } = useAether();
   const { subscriptionInfo, refreshSubscriptionInfo, rememberSubscriptionUrl, openQrShow, openQrScan } = useFeatures();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isRu = locale === 'ru';
   const prefersReducedMotion = Boolean(useReducedMotion());
 
   const [syncingId, setSyncingId] = useState<number | null>(null);
@@ -46,6 +128,34 @@ export function SubscriptionsTab() {
   const [url, setUrl] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  // Send native Windows notification at most once per 24h per group inside Tauri.
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    const now = Date.now();
+    const sentMap = loadAlertTimestamps();
+    let updated = false;
+
+    for (const group of groups) {
+      const alert = computeSubAlert(subscriptionInfo[group.id], isRu);
+      if (!alert) continue;
+      const key = String(group.id);
+      const lastSent = sentMap[key] ?? 0;
+      if (now - lastSent < ALERT_COOLDOWN_MS) continue;
+
+      sentMap[key] = now;
+      updated = true;
+      const title = isRu
+        ? `Aether · ${group.name}`
+        : `Aether · ${group.name}`;
+      void invoke('show_windows_notification', {
+        title,
+        body: alert.body,
+      }).catch(() => {});
+    }
+
+    if (updated) saveAlertTimestamps(sentMap);
+  }, [groups, isRu, subscriptionInfo]);
 
   const handleScanQrFromScreen = async () => {
     if (!isTauriEnv()) {
@@ -142,6 +252,9 @@ export function SubscriptionsTab() {
             const totalBytes = subInfo?.totalBytes ?? 0;
             const pct = totalBytes > 0 ? Math.min(100, Math.round((usedBytes / totalBytes) * 100)) : 0;
             const daysLeft = subInfo ? formatDaysLeft(subInfo.expireUnix) : null;
+            const subAlert = computeSubAlert(subInfo, isRu);
+            const alertColor =
+              subAlert?.level === 'critical' ? '#C06C6C' : '#C49B5F';
 
             return (
               <div
@@ -150,8 +263,18 @@ export function SubscriptionsTab() {
               >
                 <div className="flex items-center justify-between gap-4">
                   <div className="min-w-0">
-                    <div className="text-[13.5px] font-normal text-[var(--text-primary)] leading-[1.25] truncate">
-                      {group.name}
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-[13.5px] font-normal text-[var(--text-primary)] leading-[1.25] truncate">
+                        {group.name}
+                      </span>
+                      {subAlert && (
+                        <span
+                          style={{ color: alertColor }}
+                          className="text-[10.5px] font-normal tabular-nums leading-none shrink-0"
+                        >
+                          {subAlert.label}
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11.5px] text-[var(--text-muted)] tabular-nums leading-[1.3] mt-0.5 truncate">
                       {group.profileCount} {profileWord} · {formatRelativeTime(group.lastUpdatedAt)}
@@ -205,8 +328,8 @@ export function SubscriptionsTab() {
                       className="h-full transition-all duration-300"
                       style={{
                         width: `${pct}%`,
-                        backgroundColor: 'var(--accent-color)',
-                        opacity: 0.72,
+                        backgroundColor: subAlert ? alertColor : 'var(--accent-color)',
+                        opacity: subAlert ? 0.85 : 0.72,
                       }}
                     />
                   </div>

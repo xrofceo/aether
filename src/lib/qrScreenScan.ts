@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import jsQR from 'jsqr';
+import { decodeShareBundle, type AetherShareBundle } from './shareBundle';
 import { isTauriEnv } from './windowBridge';
 
 const SUB_PROTOCOLS = ['http://', 'https://'];
@@ -21,6 +22,7 @@ const NODE_PROTOCOLS = [
 ];
 
 export type ParsedQrPayload =
+  | { kind: 'bundle'; bundle: AetherShareBundle }
   | { kind: 'subscription'; url: string; name: string }
   | { kind: 'profile'; uri: string }
   | { kind: 'unknown'; raw: string };
@@ -38,6 +40,12 @@ export function deriveSubscriptionName(url: string): string {
 export function parseQrPayload(raw: string): ParsedQrPayload {
   const trimmed = raw.trim();
   const lower = trimmed.toLowerCase();
+
+  // Handle aether-share://v1.<payload> friend bundles (node/sub + routing rules)
+  const bundle = decodeShareBundle(trimmed);
+  if (bundle) {
+    return { kind: 'bundle', bundle };
+  }
 
   // Handle aether:// deep-link wrappers if present
   if (lower.startsWith('aether://')) {

@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { GripVertical, Search } from 'lucide-react';
+import { GripVertical, Search, Share2 } from 'lucide-react';
 import { useAether } from '../../state/AetherContext';
+import { useFeatures } from '../../state/FeaturesContext';
 import { useI18n } from '../../i18n';
 import { matchRouteQuery } from '../../lib/routeMatcher';
+import { encodeShareBundle } from '../../lib/shareBundle';
 import { listRunningApps, type RunningAppDto } from '../../lib/windowBridge';
 import { AETHER_EASE_VELVET, TAB_HAIRLINE_TRANSITION } from '../../motion/presets';
+import { LiveTrafficFlow } from './LiveTrafficFlow';
 import { HairlineToggle } from './SettingsTab';
 
-type RoutingSubView = 'editor' | 'rules' | 'apps' | 'connections';
+type RoutingSubView = 'editor' | 'flow' | 'rules' | 'apps' | 'connections';
 type SimpleBucket = 'direct' | 'proxy' | 'block';
 
 const RU_BYPASS_LINES = [
@@ -131,6 +134,8 @@ export function RoutingTab() {
     routes,
     connections,
     status,
+    activeProfile,
+    groups,
     setActiveRouteProfile,
     createRouteProfile,
     updateRouteSimple,
@@ -140,7 +145,8 @@ export function RoutingTab() {
     updateGeoAssets,
     closeConnection,
   } = useAether();
-  const { t } = useI18n();
+  const { openQrShow } = useFeatures();
+  const { t, locale } = useI18n();
   const prefersReducedMotion = Boolean(useReducedMotion());
 
   const [subView, setSubView] = useState<RoutingSubView>('editor');
@@ -406,6 +412,34 @@ export function RoutingTab() {
     }
   };
 
+  const handleShareBundle = () => {
+    const nodeUri = activeProfile?.shareLink?.trim() || undefined;
+    const subUrl = groups.find((g) => g.url?.trim())?.url?.trim() || undefined;
+    const bundleName = activeProfile?.name || activeRoute?.name || 'Aether Bundle';
+    const bundleUri = encodeShareBundle({
+      v: 1,
+      name: bundleName,
+      ...(nodeUri ? { nodeUri } : {}),
+      ...(subUrl ? { subUrl } : {}),
+      ...(activeRoute
+        ? {
+            routeName: activeRoute.name,
+            defaultOutbound: draftDefaultOut,
+            simple: {
+              proxy: draftProxy,
+              direct: draftDirect,
+              block: draftBlock,
+              warpBypass: activeRoute.simple?.warpBypass ?? '',
+            },
+          }
+        : {}),
+    });
+    openQrShow(
+      activeRoute ? `${bundleName} · ${activeRoute.name}` : bundleName,
+      bundleUri,
+    );
+  };
+
   return (
     <div className="flex flex-col flex-1 min-h-full">
       {/* Sub-navigation underline strip */}
@@ -413,6 +447,7 @@ export function RoutingTab() {
         {(
           [
             { id: 'editor', label: t.routing.simpleRules },
+            { id: 'flow', label: locale === 'ru' ? 'Поток' : 'Flow' },
             { id: 'rules', label: t.routing.allRules },
             { id: 'apps', label: t.routing.apps },
             { id: 'connections', label: `${t.routing.connections} (${connections.length})` },
@@ -445,6 +480,16 @@ export function RoutingTab() {
             </button>
           );
         })}
+
+        <button
+          type="button"
+          onClick={handleShareBundle}
+          className="ml-auto inline-flex items-center gap-1.5 h-[24px] px-2.5 rounded-[6px] border border-white/[0.08] bg-white/[0.02] text-[11px] text-[#9A9AA4] hover:border-white/[0.2] hover:text-[#F4F4F6] transition-colors shrink-0"
+          title={locale === 'ru' ? 'Поделиться QR-бандлом маршрутизации' : 'Share routing bundle as QR'}
+        >
+          <Share2 className="h-3 w-3" strokeWidth={1.6} />
+          <span>{locale === 'ru' ? 'Поделиться' : 'Share'}</span>
+        </button>
       </div>
 
       {/* Active Route Profile Selector + New / Delete */}
@@ -800,6 +845,8 @@ export function RoutingTab() {
           </div>
         </div>
       )}
+
+      {subView === 'flow' && <LiveTrafficFlow />}
 
       {subView === 'rules' && (
         <div className="flex flex-col flex-1">
