@@ -21,16 +21,28 @@ interface FlowGroup {
 }
 
 const MAX_VISIBLE_ROWS = 14;
-const ROW_HEIGHT = 44;
+const ROW_HEIGHT = 48;
 const SVG_WIDTH = 160;
-const MIN_CANVAS_HEIGHT = 216;
+const MIN_CANVAS_HEIGHT = 224;
 
 const BUCKET_ORDER: readonly FlowBucket[] = ['proxy', 'direct', 'block'];
 
 const BUCKET_COLORS: Record<FlowBucket, string> = {
   proxy: '#7DD3FC',
-  direct: '#4EA885',
-  block: '#C06C6C',
+  direct: '#34D399',
+  block: '#F87171',
+};
+
+const BUCKET_BADGE_CLASSES: Record<FlowBucket, string> = {
+  proxy: 'border-[#7DD3FC]/30 bg-[#7DD3FC]/12 text-[#7DD3FC]',
+  direct: 'border-emerald-400/30 bg-emerald-500/12 text-emerald-300',
+  block: 'border-red-400/30 bg-red-500/12 text-red-300',
+};
+
+const BUCKET_ACTIVE_SWITCH_CLASSES: Record<FlowBucket, string> = {
+  proxy: 'bg-[#7DD3FC]/15 text-[#7DD3FC] font-medium',
+  direct: 'bg-emerald-500/15 text-emerald-300 font-medium',
+  block: 'bg-red-500/15 text-red-300 font-medium',
 };
 
 function formatBytesCompact(bytes: number): string {
@@ -236,7 +248,7 @@ export function LiveTrafficFlow() {
 
   const bucketLabels: Record<FlowBucket, { full: string; short: string }> = {
     proxy: { full: 'VPN', short: 'VPN' },
-    direct: { full: isRu ? 'Напрямую' : 'Direct', short: isRu ? 'Прямо' : 'Direct' },
+    direct: { full: isRu ? 'Напрямую' : 'Direct', short: isRu ? 'Напрямую' : 'Direct' },
     block: { full: isRu ? 'Блок' : 'Block', short: isRu ? 'Блок' : 'Block' },
   };
 
@@ -333,7 +345,7 @@ export function LiveTrafficFlow() {
         <div
           className="relative grid items-center"
           style={{
-            gridTemplateColumns: 'minmax(240px, 1.35fr) minmax(96px, 160px) minmax(136px, 0.72fr)',
+            gridTemplateColumns: 'minmax(290px, 1.55fr) minmax(84px, 150px) minmax(144px, 0.72fr)',
             minHeight: `${canvasHeight}px`,
           }}
         >
@@ -372,11 +384,23 @@ export function LiveTrafficFlow() {
                   />
 
                   <div className="min-w-0 flex-1">
-                    <div
-                      className="font-mono text-[11.5px] text-[#E0E0E6] truncate leading-[1.2]"
-                      title={group.ruleToken}
-                    >
-                      {group.label}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className="font-mono text-[11.5px] text-[#E0E0E6] truncate leading-[1.2]"
+                        title={group.ruleToken}
+                      >
+                        {group.label}
+                      </span>
+                      <span
+                        className={`inline-flex items-center h-[16px] px-1.5 rounded-[4px] border text-[9.5px] font-medium leading-none tracking-[0.02em] shrink-0 ${BUCKET_BADGE_CLASSES[group.bucket]}`}
+                        title={
+                          isRu
+                            ? `Маршрут: ${bucketLabels[group.bucket].full}`
+                            : `Route: ${bucketLabels[group.bucket].full}`
+                        }
+                      >
+                        {bucketLabels[group.bucket].full}
+                      </span>
                     </div>
                     <div className="text-[10px] text-[#5E5E68] tabular-nums leading-[1.25] mt-0.5 truncate">
                       {group.count}× · {formatBytesCompact(group.bytes)}
@@ -394,25 +418,17 @@ export function LiveTrafficFlow() {
                   >
                     {BUCKET_ORDER.map((b) => {
                       const active = group.bucket === b;
-                      const segColor = BUCKET_COLORS[b];
                       return (
                         <button
                           key={b}
                           type="button"
                           disabled={!activeRoute || isBusy}
                           onClick={() => void handleAssignBucket(group, b)}
-                          className={`h-[18px] px-1.5 rounded-[4px] text-[9.5px] tracking-[0.03em] transition-colors disabled:opacity-50 ${
+                          className={`h-[18px] px-1.5 rounded-[4px] text-[9.5px] tracking-[0.03em] transition-colors disabled:opacity-50 whitespace-nowrap ${
                             active
-                              ? 'bg-white/[0.075] font-medium'
+                              ? BUCKET_ACTIVE_SWITCH_CLASSES[b]
                               : 'text-[#5E5E68] hover:text-[#B8B8C4]'
                           }`}
-                          style={
-                            active
-                              ? {
-                                  color: b === 'proxy' ? 'var(--accent-color)' : segColor,
-                                }
-                              : undefined
-                          }
                           title={`${group.ruleToken} → ${bucketLabels[b].full}`}
                         >
                           {bucketLabels[b].short}
@@ -538,7 +554,9 @@ export function LiveTrafficFlow() {
                           opacity: totals.count > 0 ? 1 : 0.35,
                         }}
                       />
-                      <span className="text-[11.5px] font-medium text-[#E4E4EA] tracking-[0.01em] truncate">
+                      <span
+                        className={`inline-flex items-center h-[17px] px-1.5 rounded-[4px] border text-[10.5px] font-medium leading-none tracking-[0.01em] truncate ${BUCKET_BADGE_CLASSES[b]}`}
+                      >
                         {bucketLabels[b].full}
                       </span>
                     </div>

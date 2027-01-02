@@ -323,6 +323,7 @@ export function RoutingTab() {
     toggleRouteRule,
     updateRuleSets,
     updateGeoAssets,
+    notify,
   } = useAether();
   const { openQrShow } = useFeatures();
   const { t, locale } = useI18n();
@@ -357,6 +358,7 @@ export function RoutingTab() {
 
   const [updatingRuleSets, setUpdatingRuleSets] = useState(false);
   const [updatingGeo, setUpdatingGeo] = useState(false);
+  const [resetConfirm, setResetConfirm] = useState(false);
 
   const activeRoute = useMemo(
     () => routes.find((r) => r.isActive) ?? routes[0] ?? null,
@@ -372,7 +374,12 @@ export function RoutingTab() {
     setDraftDefaultOut(activeRoute.defaultOutbound ?? -1);
     setDirty(false);
     setSaveError(null);
+    setResetConfirm(false);
   }, [activeRoute?.id, activeRoute?.simple?.direct, activeRoute?.simple?.proxy, activeRoute?.simple?.block, activeRoute?.defaultOutbound]);
+
+  useEffect(() => {
+    setResetConfirm(false);
+  }, [subView]);
 
   const currentText =
     bucket === 'direct' ? draftDirect : bucket === 'proxy' ? draftProxy : draftBlock;
@@ -625,8 +632,8 @@ export function RoutingTab() {
     nextBlock: string,
     nextDefaultOut: number,
     okLabel: string,
-  ) => {
-    if (!activeRoute || saving) return;
+  ): Promise<boolean> => {
+    if (!activeRoute || saving) return false;
     setSaving(true);
     setSaveError(null);
     setSaveOk(null);
@@ -643,12 +650,62 @@ export function RoutingTab() {
       );
       setDirty(false);
       setSaveOk(okLabel);
+      return true;
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Invalid routing rules.');
+      return false;
     } finally {
       setSaving(false);
     }
   };
+
+  const handleResetRoutes = async () => {
+    if (!activeRoute || saving) return;
+    setResetConfirm(false);
+    const ok = await persistSimple('', '', '', -1, 'Настройки маршрутизации сброшены');
+    if (!ok) return;
+    setDraftDirect('');
+    setDraftProxy('');
+    setDraftBlock('');
+    setDraftDefaultOut(-1);
+    setQuickInput('');
+    setDirty(false);
+    notify('Настройки маршрутизации сброшены');
+  };
+
+  const renderResetControl = () =>
+    resetConfirm ? (
+      <span className="inline-flex items-center gap-2 shrink-0">
+        <span className="text-[11px] text-[var(--text-secondary)]">
+          Точно сбросить?
+        </span>
+        <button
+          type="button"
+          disabled={!activeRoute || saving}
+          onClick={() => void handleResetRoutes()}
+          className="h-[22px] px-2 rounded-[5px] border border-red-400/40 bg-red-500/15 text-[11px] font-medium text-red-200 hover:bg-red-500/25 disabled:opacity-50 transition-colors"
+        >
+          Да
+        </button>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => setResetConfirm(false)}
+          className="h-[22px] px-2 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-rim)] transition-colors"
+        >
+          Отмена
+        </button>
+      </span>
+    ) : (
+      <button
+        type="button"
+        disabled={!activeRoute || saving}
+        onClick={() => setResetConfirm(true)}
+        className="text-[11.5px] text-[#9A6E6E] hover:text-[#F87171] disabled:text-[#5E5E68] disabled:cursor-not-allowed transition-colors shrink-0"
+      >
+        Сбросить маршруты
+      </button>
+    );
 
   const handleApplyRuPreset = () => {
     const nextDirect = mergeLines(draftDirect, RU_BYPASS_LINES);
@@ -1286,8 +1343,8 @@ export function RoutingTab() {
             </div>
           )}
 
-          <div className="mt-3 flex items-center justify-between gap-4 shrink-0">
-            <div className="flex items-center gap-5">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <div className="flex flex-wrap items-center gap-4">
               <button
                 type="button"
                 disabled={updatingRuleSets}
@@ -1304,6 +1361,7 @@ export function RoutingTab() {
               >
                 {updatingGeo ? 'Updating...' : 'Update Geo-Assets'}
               </button>
+              {renderResetControl()}
             </div>
 
             <div className="flex items-center gap-3">
@@ -1627,17 +1685,16 @@ export function RoutingTab() {
             </div>
           )}
 
-          {(saveError || saveOk) && (
-            <div className="mt-2 flex items-center justify-end shrink-0">
-              {saveError ? (
-                <span className="text-[11px] text-[#C06C6C] truncate" title={saveError}>
-                  {saveError}
-                </span>
-              ) : (
-                <span className="text-[11px] text-[#6E6E78]">{saveOk}</span>
-              )}
-            </div>
-          )}
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
+            {renderResetControl()}
+            {saveError ? (
+              <span className="text-[11px] text-[#C06C6C] truncate" title={saveError}>
+                {saveError}
+              </span>
+            ) : saveOk ? (
+              <span className="text-[11px] text-[#6E6E78]">{saveOk}</span>
+            ) : null}
+          </div>
         </div>
         )
       )}

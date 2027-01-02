@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
 import type { SidecarStatusPayload } from '../api/coreAdapter';
 
 export type WindowMode = 'compact' | 'pro' | 'mini';
@@ -135,6 +135,56 @@ export async function minimizeNativeWindow(): Promise<void> {
     await getCurrentWindow().minimize();
   } catch (err) {
     console.warn('[Aether] Failed to minimize window:', err);
+  }
+}
+
+export async function isWindowMaximized(): Promise<boolean> {
+  if (!isTauriEnv()) return false;
+  try {
+    return await getCurrentWindow().isMaximized();
+  } catch {
+    return false;
+  }
+}
+
+export async function toggleWindowMaximize(): Promise<boolean> {
+  if (!isTauriEnv()) return false;
+  try {
+    const win = getCurrentWindow();
+    await win.toggleMaximize();
+    return await win.isMaximized();
+  } catch (err) {
+    console.warn('[Aether] Failed to toggle window maximize:', err);
+    return false;
+  }
+}
+
+export async function resizeWindowForScale(uiScale: number): Promise<void> {
+  if (!isTauriEnv() || isAndroidEnv()) return;
+  const clampedScale = Math.max(0.85, Math.min(1.5, Number.isFinite(uiScale) ? uiScale : 1));
+  try {
+    const win = getCurrentWindow();
+    if (await win.isMaximized()) return;
+
+    const [physicalSize, scaleFactor] = await Promise.all([
+      win.innerSize(),
+      win.scaleFactor(),
+    ]);
+    const logicalW = physicalSize.width / (scaleFactor || 1);
+    const logicalH = physicalSize.height / (scaleFactor || 1);
+
+    // Skip resizing when in mini pill mode (280x44)
+    if (logicalH < 120) return;
+
+    const isPro = logicalW >= 600;
+    const baseW = isPro ? 980 : 380;
+    const baseH = 580;
+
+    await win.setSize(
+      new LogicalSize(Math.round(baseW * clampedScale), Math.round(baseH * clampedScale)),
+    );
+  } catch (err) {
+    console.warn('[Aether] Failed to auto-resize window for UI scale:', err);
   }
 }
 

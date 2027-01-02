@@ -87,6 +87,7 @@ pub struct AppTrafficStat {
     pub session_bytes: u64,
     pub day_bytes: u64,
     pub week_bytes: u64,
+    pub last_outbound: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -102,6 +103,7 @@ struct AppTrafficState {
     prev_active: HashMap<String, u64>,
     day_totals: HashMap<String, u64>,
     week_totals: HashMap<String, u64>,
+    last_outbounds: HashMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1569,6 +1571,7 @@ fn start_streams(inner: Arc<EngineInner>) {
                             std::collections::BTreeMap::new();
                         let mut active_bytes: HashMap<String, u64> = HashMap::new();
                         let mut active_labels: HashMap<String, String> = HashMap::new();
+                        let mut active_outbounds: HashMap<String, String> = HashMap::new();
                         for c in conns.connections {
                             let is_proc = !c.process.trim().is_empty();
                             let raw = if is_proc {
@@ -1607,6 +1610,9 @@ fn start_streams(inner: Arc<EngineInner>) {
                             } else {
                                 c.outbound.trim().to_string()
                             };
+                            if !out_tag.is_empty() {
+                                active_outbounds.insert(key.clone(), out_tag.clone());
+                            }
                             let entry = grouped.entry(key).or_insert_with(|| SimpleConnection {
                                 label: cleaned,
                                 rule_token,
@@ -1625,6 +1631,9 @@ fn start_streams(inner: Arc<EngineInner>) {
                             let state = &mut *guard;
                             for (k, label) in active_labels {
                                 state.labels.entry(k).or_insert(label);
+                            }
+                            for (k, tag) in active_outbounds {
+                                state.last_outbounds.insert(k, tag);
                             }
                             accumulate_session_deltas(
                                 &mut state.session_totals,
@@ -1712,6 +1721,7 @@ fn start_streams(inner: Arc<EngineInner>) {
                                 &state.session_totals,
                                 &state.day_totals,
                                 &state.week_totals,
+                                &state.last_outbounds,
                             )
                         })
                         .unwrap_or_default();
@@ -2562,6 +2572,7 @@ fn merge_app_traffic(
     session_totals: &HashMap<String, u64>,
     day_totals: &HashMap<String, u64>,
     week_totals: &HashMap<String, u64>,
+    last_outbounds: &HashMap<String, String>,
 ) -> Vec<AppTrafficStat> {
     let mut keys: HashSet<&String> = HashSet::new();
     keys.extend(session_totals.keys());
@@ -2575,11 +2586,13 @@ fn merge_app_traffic(
             let day_bytes = day_totals.get(key).copied().unwrap_or(0).max(session_bytes);
             let week_bytes = week_totals.get(key).copied().unwrap_or(0).max(day_bytes);
             let label = labels.get(key).cloned().unwrap_or_else(|| key.clone());
+            let last_outbound = last_outbounds.get(key).cloned().unwrap_or_default();
             AppTrafficStat {
                 label,
                 session_bytes,
                 day_bytes,
                 week_bytes,
+                last_outbound,
             }
         })
         .collect();
@@ -2666,11 +2679,16 @@ mod tests {
             week.insert(k, i * 10);
         }
 
-        let merged = merge_app_traffic(&labels, &session, &day, &week);
+        let mut outbounds = HashMap::new();
+        outbounds.insert("app34".to_string(), "direct".to_string());
+
+        let merged = merge_app_traffic(&labels, &session, &day, &week, &outbounds);
         assert_eq!(merged.len(), 30);
         assert_eq!(merged[0].label, "App34");
         assert_eq!(merged[0].week_bytes, 340);
+        assert_eq!(merged[0].last_outbound, "direct");
         assert_eq!(merged[29].label, "App5");
+        assert_eq!(merged[29].last_outbound, "");
     }
 
     #[test]

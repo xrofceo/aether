@@ -552,7 +552,9 @@ pub struct AetherApp {
     route_edit_loaded: (i64, usize),
     route_edit_src: String,
     route_dirty: bool,
+    route_reset_confirm: bool,
     last_applied_ui_scale: f32,
+    pending_scale_resize: bool,
     installed_apps: Vec<aether_core::apps::InstalledApp>,
     apps_loaded: bool,
     apps_loading: bool,
@@ -701,7 +703,9 @@ impl AetherApp {
             route_edit_loaded: (-1, 99),
             route_edit_src: String::new(),
             route_dirty: false,
+            route_reset_confirm: false,
             last_applied_ui_scale: initial_scale,
+            pending_scale_resize: false,
             installed_apps: Vec::new(),
             apps_loaded: false,
             apps_loading: false,
@@ -990,6 +994,10 @@ impl AetherApp {
         };
 
         let mut next_def_out: Option<i32> = None;
+        let mut do_reset: Option<i64> = None;
+        let has_route = current.is_some();
+        let reset_confirm = self.route_reset_confirm;
+        let mut next_reset_confirm = reset_confirm;
         egui::Frame::new()
             .fill(pal.surface_glass)
             .stroke(Stroke::new(1.0_f32, pal.border_hairline))
@@ -1025,7 +1033,85 @@ impl AetherApp {
                         .size(10.2)
                         .color(pal.text_muted),
                 );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if reset_confirm {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Отмена")
+                                            .size(10.2)
+                                            .color(pal.text_secondary),
+                                    )
+                                    .fill(pal.surface_glass)
+                                    .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                                    .corner_radius(CornerRadius::same(5))
+                                    .min_size(Vec2::new(0.0, 20.0)),
+                                )
+                                .clicked()
+                            {
+                                next_reset_confirm = false;
+                            }
+                            ui.add_space(4.0);
+                            if ui
+                                .add_enabled(
+                                    has_route,
+                                    egui::Button::new(
+                                        egui::RichText::new("Да")
+                                            .size(10.2)
+                                            .color(pal.status_high),
+                                    )
+                                    .fill(with_alpha(pal.status_high, if pal.is_light { 26 } else { 28 }))
+                                    .stroke(Stroke::new(1.0_f32, with_alpha(pal.status_high, 130)))
+                                    .corner_radius(CornerRadius::same(5))
+                                    .min_size(Vec2::new(0.0, 20.0)),
+                                )
+                                .clicked()
+                            {
+                                if let Some(rt) = current {
+                                    do_reset = Some(rt.id);
+                                }
+                            }
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new("Точно сбросить?")
+                                    .size(10.2)
+                                    .color(pal.status_high),
+                            );
+                        } else if ui
+                            .add_enabled(
+                                has_route,
+                                egui::Button::new(
+                                    egui::RichText::new("Сбросить маршруты")
+                                        .size(10.2)
+                                        .color(if has_route { pal.text_muted } else { pal.text_dim }),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                                .corner_radius(CornerRadius::same(5))
+                                .min_size(Vec2::new(0.0, 20.0)),
+                            )
+                            .clicked()
+                        {
+                            next_reset_confirm = true;
+                        }
+                    });
+                });
             });
+        self.route_reset_confirm = next_reset_confirm;
+
+        if let Some(rt_id) = do_reset {
+            self.engine
+                .update_route_simple(rt_id, String::new(), String::new(), String::new(), -1);
+            self.route_default_proxy = true;
+            self.route_dirty = false;
+            self.route_edit_buf.clear();
+            self.route_quick_input.clear();
+            self.app_buckets.clear();
+            self.route_reset_confirm = false;
+            self.push_local_notice("Настройки маршрутизации сброшены");
+        }
 
         if let Some(def_out) = next_def_out {
             self.route_default_proxy = def_out != -2;
@@ -1156,7 +1242,10 @@ impl AetherApp {
             } else {
                 COMPACT_WIDTH
             };
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(width, WINDOW_HEIGHT)));
+            let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            if !is_maximized {
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(width, WINDOW_HEIGHT)));
+            }
         }
     }
 
@@ -1327,24 +1416,9 @@ impl AetherApp {
             pal.text_primary,
         );
 
-        // Compact mode: optional whisper-quiet centered status notice
-        if !self.pro_expanded {
-            let notice = snap
-                .notice
-                .as_deref()
-                .filter(|s| !s.trim().is_empty());
-            if let Some(text) = notice {
-                painter.text(
-                    Pos2::new(bar_rect.center().x, bar_rect.center().y),
-                    Align2::CENTER_CENTER,
-                    truncate_str(text, 28),
-                    FontId::new(11.0, FontFamily::Proportional),
-                    pal.text_secondary,
-                );
-            }
-        }
+        let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
-        // Right controls matching Titlebar.tsx pixel-for-pixel: [mini capsule] [pro dot] [—] [×]
+        // Right controls: [mini capsule] [pro dot] [□/❐] [—] [×]
         let accent = self.theme.accent_color(&pal);
         let close_rect = Rect::from_center_size(
             Pos2::new(bar_rect.right() - 26.0, bar_rect.center().y),
@@ -1354,20 +1428,55 @@ impl AetherApp {
             Pos2::new(bar_rect.right() - 56.0, bar_rect.center().y),
             Vec2::new(28.0, 26.0),
         );
-        let pro_rect = Rect::from_center_size(
+        let max_rect = Rect::from_center_size(
             Pos2::new(bar_rect.right() - 86.0, bar_rect.center().y),
             Vec2::new(28.0, 26.0),
         );
-        let mini_rect = Rect::from_center_size(
+        let pro_rect = Rect::from_center_size(
             Pos2::new(bar_rect.right() - 116.0, bar_rect.center().y),
             Vec2::new(28.0, 26.0),
         );
+        let mini_rect = Rect::from_center_size(
+            Pos2::new(bar_rect.right() - 146.0, bar_rect.center().y),
+            Vec2::new(28.0, 26.0),
+        );
+
+        // Compact mode: optional whisper-quiet centered status notice clipped cleanly away from buttons
+        if !self.pro_expanded {
+            let notice = snap
+                .notice
+                .as_deref()
+                .filter(|s| !s.trim().is_empty());
+            if let Some(text) = notice {
+                let notice_left = bar_rect.left() + 74.0;
+                let notice_right = (mini_rect.left() - 8.0).max(notice_left);
+                if notice_right > notice_left + 20.0 {
+                    let notice_clip = Rect::from_min_max(
+                        Pos2::new(notice_left, bar_rect.top()),
+                        Pos2::new(notice_right, bar_rect.bottom()),
+                    );
+                    painter.with_clip_rect(notice_clip).text(
+                        Pos2::new((notice_left + notice_right) * 0.5, bar_rect.center().y),
+                        Align2::CENTER_CENTER,
+                        truncate_str(text, 24),
+                        FontId::new(11.0, FontFamily::Proportional),
+                        pal.text_secondary,
+                    );
+                }
+            }
+        }
 
         let close_resp = ui.interact(close_rect, Id::new("tb_close"), Sense::click());
         let min_resp = ui.interact(min_rect, Id::new("tb_min"), Sense::click());
+        let max_resp = ui.interact(max_rect, Id::new("tb_max"), Sense::click());
         let pro_resp = ui.interact(pro_rect, Id::new("tb_pro"), Sense::click());
         let mini_resp = ui.interact(mini_rect, Id::new("tb_mini"), Sense::click());
-        if close_resp.hovered() || min_resp.hovered() || pro_resp.hovered() || mini_resp.hovered() {
+        let over_btn = close_resp.hovered()
+            || min_resp.hovered()
+            || max_resp.hovered()
+            || pro_resp.hovered()
+            || mini_resp.hovered();
+        if over_btn {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
 
@@ -1412,6 +1521,39 @@ impl AetherApp {
             },
         );
 
+        // Maximize / Restore (□ when normal, overlapping ❐ when maximized)
+        if max_resp.hovered() {
+            painter.rect_filled(max_rect, CornerRadius::same(6), pal.surface_hover);
+        }
+        let max_stroke = Stroke::new(
+            1.1_f32,
+            if max_resp.hovered() {
+                pal.text_primary
+            } else {
+                pal.text_secondary
+            },
+        );
+        let mc = max_rect.center();
+        if is_maximized {
+            let front = Rect::from_center_size(Pos2::new(mc.x - 1.2, mc.y + 1.2), Vec2::splat(7.5));
+            let bx0 = front.left() + 2.5;
+            let by0 = front.top() - 2.5;
+            let bx1 = front.right() + 2.5;
+            let by1 = front.bottom() - 2.5;
+            painter.line_segment([Pos2::new(bx0, front.top()), Pos2::new(bx0, by0)], max_stroke);
+            painter.line_segment([Pos2::new(bx0, by0), Pos2::new(bx1, by0)], max_stroke);
+            painter.line_segment([Pos2::new(bx1, by0), Pos2::new(bx1, by1)], max_stroke);
+            painter.line_segment([Pos2::new(bx1, by1), Pos2::new(front.right(), by1)], max_stroke);
+            painter.rect_stroke(front, CornerRadius::same(1), max_stroke, StrokeKind::Inside);
+        } else {
+            painter.rect_stroke(
+                Rect::from_center_size(mc, Vec2::splat(9.0)),
+                CornerRadius::same(1),
+                max_stroke,
+                StrokeKind::Inside,
+            );
+        }
+
         // Minimize (10px hairline)
         if min_resp.hovered() {
             painter.rect_filled(min_rect, CornerRadius::same(6), pal.surface_hover);
@@ -1455,6 +1597,8 @@ impl AetherApp {
             self.set_mini_mode(ctx, true);
         } else if pro_resp.clicked() {
             self.set_pro_expanded(ctx, !self.pro_expanded);
+        } else if max_resp.clicked() {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
         } else if min_resp.clicked() {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
         } else if close_resp.clicked() {
@@ -1469,14 +1613,10 @@ impl AetherApp {
                 self.shutdown_once();
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
-        } else if bar_resp.drag_started() {
-            let over_btn = close_resp.hovered()
-                || min_resp.hovered()
-                || pro_resp.hovered()
-                || mini_resp.hovered();
-            if !over_btn {
-                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-            }
+        } else if bar_resp.double_clicked() && !over_btn {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
+        } else if bar_resp.drag_started() && !over_btn {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
     }
 
@@ -2723,7 +2863,12 @@ impl AetherApp {
             ui.add_space(8.0);
 
             if self.flow_stats_period > 0 {
-                let mut rows: Vec<(&str, u64)> = snap
+                let current_rt: Option<&SimpleRoute> = self
+                    .selected_route_id
+                    .and_then(|id| snap.routes.iter().find(|r| r.id == id))
+                    .or_else(|| snap.routes.iter().find(|r| r.active))
+                    .or_else(|| snap.routes.first());
+                let mut rows: Vec<(&str, u64, &str)> = snap
                     .app_traffic
                     .iter()
                     .map(|a| {
@@ -2732,12 +2877,12 @@ impl AetherApp {
                             2 => a.day_bytes,
                             _ => a.week_bytes,
                         };
-                        (a.label.as_str(), bytes)
+                        (a.label.as_str(), bytes, a.last_outbound.as_str())
                     })
-                    .filter(|(_, b)| *b > 0)
+                    .filter(|(_, b, _)| *b > 0)
                     .collect();
                 rows.sort_by(|a, b| b.1.cmp(&a.1));
-                let total: u64 = rows.iter().map(|(_, b)| *b).sum();
+                let total: u64 = rows.iter().map(|(_, b, _)| *b).sum();
                 if rows.is_empty() {
                     ui.add_space(64.0);
                     ui.vertical_centered(|ui| {
@@ -2755,6 +2900,7 @@ impl AetherApp {
                             .color(pal.text_muted),
                     );
                     ui.add_space(10.0);
+                    let c_vpn = Color32::from_rgb(0x7D, 0xD3, 0xFC);
                     egui::ScrollArea::vertical()
                         .id_salt("app_traffic_stats_scroll")
                         .auto_shrink([false, false])
@@ -2762,35 +2908,111 @@ impl AetherApp {
                             let avail_w = (ui.available_width() - 8.0).max(240.0);
                             let icon_ctx = ui.ctx().clone();
                             let app_icons = &mut self.app_icons;
-                            for (label, bytes) in rows {
+                            for (label, bytes, last_outbound) in rows {
+                                let (badge_text, badge_col, has_badge_pill) = {
+                                    let tag = last_outbound.trim().to_ascii_lowercase();
+                                    if !tag.is_empty() {
+                                        if tag.contains("direct") || tag.contains("bypass") || tag == "freedom" {
+                                            ("Напрямую", pal.status_low, true)
+                                        } else if tag.contains("block") || tag.contains("reject") || tag == "blackhole" {
+                                            ("Блок", pal.status_high, true)
+                                        } else {
+                                            ("VPN", c_vpn, true)
+                                        }
+                                    } else if let Some(rt) = current_rt {
+                                        let label_lc = label.trim().to_ascii_lowercase();
+                                        let tok_raw = format!("processname:{label_lc}");
+                                        let tok_exe = if label_lc.ends_with(".exe") {
+                                            None
+                                        } else {
+                                            Some(format!("processname:{label_lc}.exe"))
+                                        };
+                                        let matches = |bucket: &str| {
+                                            has_rule_line(bucket, &tok_raw)
+                                                || tok_exe.as_deref().is_some_and(|t| has_rule_line(bucket, t))
+                                        };
+                                        if matches(&rt.block) {
+                                            ("Блок", pal.status_high, true)
+                                        } else if matches(&rt.direct) {
+                                            ("Напрямую", pal.status_low, true)
+                                        } else if matches(&rt.proxy) {
+                                            ("VPN", c_vpn, true)
+                                        } else {
+                                            ("—", pal.text_muted, false)
+                                        }
+                                    } else {
+                                        ("—", pal.text_muted, false)
+                                    }
+                                };
+
                                 let (rr, _) = ui.allocate_exact_size(Vec2::new(avail_w, 40.0), Sense::hover());
                                 let frac = if total > 0 { (bytes as f32 / total as f32).clamp(0.02, 1.0) } else { 0.0 };
                                 let tex_id = app_icons.get_or_load(&icon_ctx, label).map(|t| t.id());
                                 let p = ui.painter();
+                                let row_cy = rr.center().y - 3.0;
                                 p.line_segment(
                                     [Pos2::new(rr.left(), rr.bottom()), Pos2::new(rr.right(), rr.bottom())],
                                     Stroke::new(0.5_f32, pal.border_hairline),
                                 );
                                 if let Some(tid) = tex_id {
-                                    let ir = Rect::from_center_size(Pos2::new(rr.left() + 10.0, rr.center().y - 3.0), Vec2::splat(16.0));
+                                    let ir = Rect::from_center_size(Pos2::new(rr.left() + 10.0, row_cy), Vec2::splat(16.0));
                                     p.image(tid, ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                                 } else {
-                                    p.circle_filled(Pos2::new(rr.left() + 8.0, rr.center().y - 3.0), 3.0, pal.text_muted);
+                                    p.circle_filled(Pos2::new(rr.left() + 8.0, row_cy), 3.0, pal.text_muted);
                                 }
+
+                                let bytes_str = format!("{} ({:.0}%)", format_bytes_short(bytes), frac * 100.0);
+                                let bytes_font = FontId::monospace(10.5);
+                                let bytes_w = p.layout_no_wrap(bytes_str.clone(), bytes_font.clone(), pal.text_secondary).size().x;
                                 p.text(
-                                    Pos2::new(rr.left() + 26.0, rr.center().y - 3.0),
+                                    Pos2::new(rr.right(), row_cy),
+                                    Align2::RIGHT_CENTER,
+                                    bytes_str,
+                                    bytes_font,
+                                    pal.text_secondary,
+                                );
+
+                                let pill_right = (rr.right() - bytes_w - 10.0).max(rr.left() + 90.0);
+                                let badge_font = FontId::new(9.5, FontFamily::Proportional);
+                                let pill_left = if has_badge_pill {
+                                    let bgal = p.layout_no_wrap(badge_text.to_string(), badge_font.clone(), badge_col);
+                                    let pill_w = (bgal.size().x + 12.0).max(38.0);
+                                    let pill = Rect::from_min_size(
+                                        Pos2::new(pill_right - pill_w, row_cy - 8.5),
+                                        Vec2::new(pill_w, 17.0),
+                                    );
+                                    p.rect(
+                                        pill,
+                                        CornerRadius::same(5),
+                                        with_alpha(badge_col, if pal.is_light { 24 } else { 20 }),
+                                        Stroke::new(1.0_f32, with_alpha(badge_col, if pal.is_light { 90 } else { 70 })),
+                                        StrokeKind::Inside,
+                                    );
+                                    p.text(pill.center(), Align2::CENTER_CENTER, badge_text, badge_font, badge_col);
+                                    pill.left()
+                                } else {
+                                    p.text(
+                                        Pos2::new(pill_right - 4.0, row_cy),
+                                        Align2::RIGHT_CENTER,
+                                        badge_text,
+                                        badge_font,
+                                        badge_col,
+                                    );
+                                    pill_right - 18.0
+                                };
+
+                                let label_clip = Rect::from_min_max(
+                                    Pos2::new(rr.left() + 26.0, rr.top()),
+                                    Pos2::new((pill_left - 8.0).max(rr.left() + 30.0), rr.bottom()),
+                                );
+                                p.with_clip_rect(label_clip).text(
+                                    Pos2::new(rr.left() + 26.0, row_cy),
                                     Align2::LEFT_CENTER,
                                     label,
                                     FontId::new(12.0, FontFamily::Name("semibold".into())),
                                     pal.text_primary,
                                 );
-                                p.text(
-                                    Pos2::new(rr.right(), rr.center().y - 3.0),
-                                    Align2::RIGHT_CENTER,
-                                    format!("{} ({:.0}%)", format_bytes_short(bytes), frac * 100.0),
-                                    FontId::monospace(10.5),
-                                    pal.text_secondary,
-                                );
+
                                 let bar_y = rr.bottom() - 6.0;
                                 let bar_w = (avail_w - 26.0) * frac;
                                 p.line_segment(
@@ -5318,11 +5540,33 @@ impl eframe::App for AetherApp {
             self.push_local_notice(format!("Масштаб: {:.0}%", next * 100.0));
         }
 
-        // Apply UI zoom crisply whenever it changes
+        // Apply UI zoom crisply whenever it changes, and rescale OS window once zoom settles
         let target_scale = self.theme.ui_scale.clamp(0.85, 1.5);
         if (target_scale - self.last_applied_ui_scale).abs() > 0.001 {
             ctx.set_zoom_factor(target_scale);
             self.last_applied_ui_scale = target_scale;
+            self.pending_scale_resize = true;
+            ctx.request_repaint();
+        } else if self.pending_scale_resize
+            && (ctx.zoom_factor() - self.last_applied_ui_scale).abs() <= 0.001
+        {
+            self.pending_scale_resize = false;
+            let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            if !is_maximized && !self.mini_mode {
+                let base_w = if self.pro_expanded {
+                    EXPANDED_WIDTH
+                } else {
+                    COMPACT_WIDTH
+                };
+                ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(
+                    COMPACT_WIDTH,
+                    WINDOW_HEIGHT,
+                )));
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
+                    base_w,
+                    WINDOW_HEIGHT,
+                )));
+            }
         }
 
         let pal = self.theme.palette();

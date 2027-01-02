@@ -1,5 +1,13 @@
+import { useCallback, useEffect, useState, type MouseEvent } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { closeNativeWindow, isAndroidEnv, minimizeNativeWindow } from '../lib/windowBridge';
+import { Maximize2, Minimize2 } from 'lucide-react';
+import {
+  closeNativeWindow,
+  isAndroidEnv,
+  isWindowMaximized,
+  minimizeNativeWindow,
+  toggleWindowMaximize,
+} from '../lib/windowBridge';
 import { AETHER_EASE_VELVET } from '../motion/presets';
 import { useAether } from '../state/AetherContext';
 
@@ -11,10 +19,43 @@ export function Titlebar({ className = 'relative' }: TitlebarProps) {
   const { windowMode, setWindowMode, toggleWindowMode, actionNotice } = useAether();
   const isPro = windowMode === 'pro';
   const android = isAndroidEnv();
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  useEffect(() => {
+    if (android) return;
+    let active = true;
+    const syncMaxState = () => {
+      void isWindowMaximized().then((max) => {
+        if (active) setIsMaximized(max);
+      });
+    };
+    syncMaxState();
+    window.addEventListener('resize', syncMaxState);
+    return () => {
+      active = false;
+      window.removeEventListener('resize', syncMaxState);
+    };
+  }, [android]);
+
+  const handleToggleMaximize = useCallback(async () => {
+    if (android) return;
+    const next = await toggleWindowMaximize();
+    setIsMaximized(next);
+  }, [android]);
+
+  const handleHeaderDoubleClick = useCallback(
+    (e: MouseEvent<HTMLElement>) => {
+      if (android) return;
+      if ((e.target as HTMLElement).closest('button, .no-drag')) return;
+      void handleToggleMaximize();
+    },
+    [android, handleToggleMaximize],
+  );
 
   return (
     <header
       data-tauri-drag-region={!android ? true : undefined}
+      onDoubleClick={handleHeaderDoubleClick}
       style={android ? { paddingTop: 'env(safe-area-inset-top)' } : undefined}
       className={`${android ? '' : 'drag-region'} flex min-h-[38px] w-full shrink-0 items-center justify-between border-b transition-colors duration-300 ${
         isPro && !android ? 'border-[var(--border-hairline)]' : 'border-transparent'
@@ -91,6 +132,20 @@ export function Titlebar({ className = 'relative' }: TitlebarProps) {
           className="no-drag group flex h-[28px] w-[28px] items-center justify-center rounded-[6px] transition-colors hover:bg-[var(--surface-glass-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-rim-bright)]"
         >
           <span className="h-[1px] w-[10px] bg-[var(--text-secondary)] transition-colors duration-200 group-hover:bg-[var(--text-primary)]" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void handleToggleMaximize()}
+          aria-label={isMaximized ? 'Restore window' : 'Maximize window'}
+          title={isMaximized ? 'Restore' : 'Maximize'}
+          className="no-drag group flex h-[28px] w-[28px] items-center justify-center rounded-[6px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-glass-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-rim-bright)]"
+        >
+          {isMaximized ? (
+            <Minimize2 className="h-[11px] w-[11px]" strokeWidth={1.6} aria-hidden="true" />
+          ) : (
+            <Maximize2 className="h-[11px] w-[11px]" strokeWidth={1.6} aria-hidden="true" />
+          )}
         </button>
 
         <button

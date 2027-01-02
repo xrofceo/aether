@@ -4,10 +4,12 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { resizeWindowForScale } from '../lib/windowBridge';
 
 export type ThemePresetId =
   | 'obsidian'
@@ -571,7 +573,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, [savedPresets]);
 
-  // Apply UI scale cleanly on the root document element
+  // Apply UI scale cleanly on the root document element and auto-resize desktop window
+  const scaleMountedRef = useRef(false);
   useEffect(() => {
     const root = document.documentElement;
     if (Math.abs(settings.uiScale - 1) < 0.001) {
@@ -579,6 +582,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     } else {
       root.style.zoom = String(settings.uiScale);
     }
+
+    if (!scaleMountedRef.current) {
+      scaleMountedRef.current = true;
+      if (Math.abs(settings.uiScale - 1) < 0.001) return;
+    }
+    void resizeWindowForScale(settings.uiScale);
   }, [settings.uiScale]);
 
   // Keyboard shortcuts: Ctrl + / Ctrl = (zoom in), Ctrl - (zoom out), Ctrl 0 (reset)
