@@ -553,8 +553,12 @@ pub struct AetherApp {
     route_edit_src: String,
     route_dirty: bool,
     last_applied_ui_scale: f32,
-    running_apps: Vec<(String, String)>,
+    installed_apps: Vec<aether_core::apps::InstalledApp>,
     apps_loaded: bool,
+    apps_loading: bool,
+    apps_rx: Option<std::sync::mpsc::Receiver<Vec<aether_core::apps::InstalledApp>>>,
+    apps_search: String,
+    apps_only_running: bool,
     app_buckets: HashMap<String, usize>,
     preset_name_input: String,
     theme_code_input: String,
@@ -698,8 +702,12 @@ impl AetherApp {
             route_edit_src: String::new(),
             route_dirty: false,
             last_applied_ui_scale: initial_scale,
-            running_apps: Vec::new(),
+            installed_apps: Vec::new(),
             apps_loaded: false,
+            apps_loading: false,
+            apps_rx: None,
+            apps_search: String::new(),
+            apps_only_running: false,
             app_buckets: HashMap::new(),
             preset_name_input: String::new(),
             theme_code_input: String::new(),
@@ -837,7 +845,7 @@ impl AetherApp {
                                     simple.direct,
                                     simple.proxy,
                                     simple.block,
-                                    def_out,
+                                    def_out.into(),
                                 );
                             }
                         }
@@ -861,6 +869,41 @@ impl AetherApp {
         }
     }
 
+    fn start_apps_load(&mut self, ctx: &egui::Context) {
+        if self.apps_loading {
+            return;
+        }
+        self.apps_loading = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.apps_rx = Some(rx);
+        let wake_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let apps = aether_core::apps::list_installed_apps();
+            let _ = tx.send(apps);
+            wake_ctx.request_repaint();
+        });
+    }
+
+    fn poll_apps_load(&mut self) {
+        let Some(ref rx) = self.apps_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(apps) => {
+                self.installed_apps = apps;
+                self.apps_loaded = true;
+                self.apps_loading = false;
+                self.apps_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.apps_loaded = true;
+                self.apps_loading = false;
+                self.apps_rx = None;
+            }
+        }
+    }
+
     fn apply_rule_to_active_route(&mut self, snap: &EngineSnapshot, rule_token: &str, target_bucket: usize) {
         let Some(rt) = self
             .selected_route_id
@@ -873,27 +916,6 @@ impl AetherApp {
         };
 
         let token = rule_token.trim();
-        let norm_tok = |s: &str| -> String {
-            let t = s.trim().to_ascii_lowercase();
-            if let Some(rest) = t
-                .strip_prefix("processname:")
-                .or_else(|| t.strip_prefix("process_name:"))
-                .or_else(|| t.strip_prefix("process:"))
-                .or_else(|| t.strip_prefix("exe:"))
-            {
-                format!("processname:{}", rest.trim())
-            } else {
-                t
-            }
-        };
-        let token_key = norm_tok(token);
-        let strip = |txt: &str| -> String {
-            txt.lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty() && norm_tok(l) != token_key)
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
         let append = |mut s: String| -> String {
             if !s.is_empty() {
                 s.push('\n');
@@ -903,9 +925,9 @@ impl AetherApp {
             s
         };
 
-        let mut next_proxy = strip(&rt.proxy);
-        let mut next_direct = strip(&rt.direct);
-        let mut next_block = strip(&rt.block);
+        let mut next_proxy = strip_rule_line(&rt.proxy, token);
+        let mut next_direct = strip_rule_line(&rt.direct, token);
+        let mut next_block = strip_rule_line(&rt.block, token);
         match target_bucket {
             1 => next_direct = append(next_direct),
             2 => next_block = append(next_block),
@@ -919,6 +941,190 @@ impl AetherApp {
             next_block,
             rt.default_outbound,
         );
+    }
+
+    fn remove_rule_from_active_route(&mut self, snap: &EngineSnapshot, rule_token: &str) {
+        let Some(rt) = self
+            .selected_route_id
+            .and_then(|id| snap.routes.iter().find(|r| r.id == id))
+            .or_else(|| snap.routes.iter().find(|r| r.active))
+            .or_else(|| snap.routes.first())
+        else {
+            self.push_local_notice("No active routing profile");
+            return;
+        };
+
+        let token = rule_token.trim();
+        let next_proxy = strip_rule_line(&rt.proxy, token);
+        let next_direct = strip_rule_line(&rt.direct, token);
+        let next_block = strip_rule_line(&rt.block, token);
+
+        self.engine.update_route_simple(
+            rt.id,
+            next_direct,
+            next_proxy,
+            next_block,
+            rt.default_outbound,
+        );
+    }
+
+    fn draw_app_split_mode_strip(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: ThemePalette,
+        current: Option<&SimpleRoute>,
+    ) {
+        let default_outbound = current
+            .map(|r| r.default_outbound)
+            .unwrap_or(if self.route_default_proxy { -1 } else { -2 });
+        let is_selected_only = default_outbound == -2;
+        let mode_dot_col = if is_selected_only {
+            Color32::from_rgb(0x7D, 0xD3, 0xFC)
+        } else {
+            pal.status_low
+        };
+        let explanation = if is_selected_only {
+            "Только приложения из «Через VPN» идут через VPN, остальные мимо. Блок работает всегда."
+        } else {
+            "Все приложения идут через VPN, кроме указанных в «Напрямую». Блок работает всегда."
+        };
+
+        let mut next_def_out: Option<i32> = None;
+        egui::Frame::new()
+            .fill(pal.surface_glass)
+            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                    ui.painter().circle_filled(dr.center(), 3.2, mode_dot_col);
+                    ui.label(
+                        egui::RichText::new("Режим разделения приложений")
+                            .size(11.0)
+                            .color(pal.text_primary),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if chip_button(ui, &pal, "Только выбранные (через VPN)", is_selected_only)
+                            .clicked()
+                            && !is_selected_only
+                        {
+                            next_def_out = Some(-2);
+                        }
+                        ui.add_space(4.0);
+                        if chip_button(ui, &pal, "Обход (мимо VPN)", !is_selected_only).clicked()
+                            && is_selected_only
+                        {
+                            next_def_out = Some(-1);
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(explanation)
+                        .size(10.2)
+                        .color(pal.text_muted),
+                );
+            });
+
+        if let Some(def_out) = next_def_out {
+            self.route_default_proxy = def_out != -2;
+            if let Some(rt) = current {
+                self.engine.update_route_simple(
+                    rt.id,
+                    rt.direct.clone(),
+                    rt.proxy.clone(),
+                    rt.block.clone(),
+                    def_out.into(),
+                );
+            }
+            self.push_local_notice(if def_out == -2 {
+                "Режим: Только выбранные (через VPN)"
+            } else {
+                "Режим: Обход (мимо VPN)"
+            });
+        }
+
+        if let Some(rt) = current {
+            let has_direct_apps = rt.direct.lines().any(is_process_rule_line);
+            let has_proxy_apps = rt.proxy.lines().any(is_process_rule_line);
+            if has_direct_apps && has_proxy_apps {
+                ui.add_space(8.0);
+                let mut resolve_mode: Option<i32> = None;
+                egui::Frame::new()
+                    .fill(with_alpha(pal.status_mid, if pal.is_light { 28 } else { 22 }))
+                    .stroke(Stroke::new(1.0_f32, with_alpha(pal.status_mid, if pal.is_light { 130 } else { 110 })))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new("⚠ Одновременно заданы приложения и в «Напрямую», и в «Через VPN» — правила могут конфликтовать и часть программ может работать нестабильно.")
+                                .size(10.5)
+                                .color(pal.status_mid),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Только обход (Direct)")
+                                            .size(10.5)
+                                            .color(pal.text_primary),
+                                    )
+                                    .fill(pal.surface_active)
+                                    .stroke(Stroke::new(1.0_f32, with_alpha(pal.status_mid, 140)))
+                                    .corner_radius(CornerRadius::same(6)),
+                                )
+                                .clicked()
+                            {
+                                resolve_mode = Some(-1);
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Только выбранные (VPN)")
+                                            .size(10.5)
+                                            .color(pal.text_primary),
+                                    )
+                                    .fill(pal.surface_active)
+                                    .stroke(Stroke::new(1.0_f32, with_alpha(pal.status_mid, 140)))
+                                    .corner_radius(CornerRadius::same(6)),
+                                )
+                                .clicked()
+                            {
+                                resolve_mode = Some(-2);
+                            }
+                        });
+                    });
+
+                if let Some(target_def_out) = resolve_mode {
+                    let (next_direct, next_proxy, notice) = if target_def_out == -1 {
+                        (
+                            rt.direct.clone(),
+                            strip_process_rules(&rt.proxy),
+                            "Конфликт устранён: оставлен режим «Обход (Direct)»",
+                        )
+                    } else {
+                        (
+                            strip_process_rules(&rt.direct),
+                            rt.proxy.clone(),
+                            "Конфликт устранён: оставлен режим «Только выбранные (VPN)»",
+                        )
+                    };
+                    self.route_default_proxy = target_def_out != -2;
+                    self.route_dirty = false;
+                    self.engine.update_route_simple(
+                        rt.id,
+                        next_direct,
+                        next_proxy,
+                        rt.block.clone(),
+                        target_def_out.into(),
+                    );
+                    self.push_local_notice(notice);
+                }
+            }
+        }
     }
 
     fn set_mini_mode(&mut self, ctx: &egui::Context, mini: bool) {
@@ -2909,43 +3115,319 @@ impl AetherApp {
             return;
         }
 
-        // Sub-tab 3: Приложения (real Windows running apps with [PROXY | DIRECT | BLOCK]!)
+        // Sub-tab 3: Приложения (full installed Windows apps list loaded asynchronously)
         if self.route_sub_tab == 3 {
-            if !self.apps_loaded {
-                self.running_apps = list_running_apps_win32();
-                self.apps_loaded = true;
+            let current_rt: Option<&SimpleRoute> = self
+                .selected_route_id
+                .and_then(|id| snap.routes.iter().find(|r| r.id == id))
+                .or_else(|| snap.routes.iter().find(|r| r.active))
+                .or_else(|| snap.routes.first());
+            if let Some(rt) = current_rt {
+                self.route_default_proxy = rt.default_outbound != -2;
             }
-            egui::ScrollArea::vertical().id_salt("apps_scroll").auto_shrink([false, false]).show(ui, |ui| {
-                for (name, exe) in self.running_apps.clone() {
-                    let cur_b = self.app_buckets.get(&exe).copied().unwrap_or(99);
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());
-                    let p = ui.painter();
-                    p.line_segment([Pos2::new(r.left(), r.bottom() - 0.5), Pos2::new(r.right(), r.bottom() - 0.5)], Stroke::new(0.5_f32, pal.border_hairline));
-                    p.text(Pos2::new(r.left() + 2.0, r.top() + 17.0), Align2::LEFT_CENTER, truncate_str(&name, 30), FontId::new(12.5, FontFamily::Proportional), pal.text_primary);
-                    p.text(Pos2::new(r.left() + 2.0, r.top() + 33.0), Align2::LEFT_CENTER, truncate_str(&exe, 34), FontId::monospace(10.0), pal.text_muted);
+            let is_selected_only = current_rt
+                .map(|r| r.default_outbound == -2)
+                .unwrap_or(!self.route_default_proxy);
 
-                    let seg_rect = Rect::from_min_max(Pos2::new(r.right() - 166.0, r.center().y - 12.0), Pos2::new(r.right(), r.center().y + 12.0));
-                    p.rect(seg_rect, CornerRadius::same(6), pal.surface_glass, Stroke::new(1.0_f32, pal.border_hairline), StrokeKind::Inside);
-                    let bw = seg_rect.width() / 3.0;
-                    for (bi, blbl) in ["PROXY", "DIRECT", "BLOCK"].iter().enumerate() {
-                        let br = Rect::from_min_max(Pos2::new(seg_rect.left() + bi as f32 * bw, seg_rect.top()), Pos2::new(seg_rect.left() + (bi + 1) as f32 * bw, seg_rect.bottom()));
-                        let bresp = ui.interact(br, Id::new(("app_seg", &exe, bi)), Sense::click());
-                        if bresp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if !self.apps_loaded && !self.apps_loading {
+                self.start_apps_load(ui.ctx());
+            }
+
+            self.draw_app_split_mode_strip(ui, pal, current_rt);
+            ui.add_space(10.0);
+
+            let total_count = self.installed_apps.len();
+            let search_lc = self.apps_search.trim().to_ascii_lowercase();
+            let only_running = self.apps_only_running;
+            let filtered_indices: Vec<usize> = self
+                .installed_apps
+                .iter()
+                .enumerate()
+                .filter(|(_, app)| {
+                    if only_running && !app.running {
+                        return false;
+                    }
+                    if search_lc.is_empty() {
+                        return true;
+                    }
+                    app.name.to_ascii_lowercase().contains(&search_lc)
+                        || app.exe.to_ascii_lowercase().contains(&search_lc)
+                })
+                .map(|(idx, _)| idx)
+                .collect();
+            let shown_count = filtered_indices.len();
+
+            // Top bar: search box + Все / Запущено chips + ↻ refresh + count
+            let mut trigger_refresh = false;
+            ui.horizontal(|ui| {
+                let controls_w = 248.0;
+                let search_w = (ui.available_width() - controls_w).max(120.0);
+                ui.add_sized(
+                    Vec2::new(search_w, 26.0),
+                    egui::TextEdit::singleline(&mut self.apps_search)
+                        .hint_text("Поиск приложения...")
+                        .font(FontId::new(11.0, FontFamily::Proportional))
+                        .vertical_align(Align::Center)
+                        .margin(egui::Margin::symmetric(8, 0)),
+                );
+                ui.add_space(6.0);
+                if chip_button(ui, &pal, "Все", !self.apps_only_running).clicked() {
+                    self.apps_only_running = false;
+                }
+                ui.add_space(4.0);
+                if chip_button(ui, &pal, "Запущено", self.apps_only_running).clicked() {
+                    self.apps_only_running = true;
+                }
+                ui.add_space(6.0);
+                let refresh_btn = ui.add_enabled(
+                    !self.apps_loading,
+                    egui::Button::new(
+                        egui::RichText::new("↻")
+                            .size(13.0)
+                            .color(if self.apps_loading { pal.text_dim } else { pal.text_secondary }),
+                    )
+                    .fill(pal.surface_glass)
+                    .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                    .corner_radius(CornerRadius::same(6))
+                    .min_size(Vec2::new(26.0, 26.0)),
+                );
+                if refresh_btn.clicked() {
+                    trigger_refresh = true;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{shown_count} / {total_count}"))
+                            .font(FontId::monospace(10.5))
+                            .color(pal.text_muted),
+                    );
+                });
+            });
+            if trigger_refresh {
+                self.start_apps_load(ui.ctx());
+            }
+
+            ui.add_space(8.0);
+
+            if self.apps_loading && self.installed_apps.is_empty() {
+                ui.add_space(64.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new("Загрузка установленных приложений...")
+                            .size(12.0)
+                            .color(pal.text_muted),
+                    );
+                });
+                return;
+            }
+
+            if filtered_indices.is_empty() {
+                ui.add_space(64.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new(if self.apps_only_running {
+                            "Запущенные приложения не найдены."
+                        } else {
+                            "Приложения не найдены."
+                        })
+                        .size(12.0)
+                        .color(pal.text_muted),
+                    );
+                });
+                return;
+            }
+
+            enum AppRowAction {
+                Auto(String),
+                SetBucket(String, usize, &'static str),
+            }
+            let mut row_action: Option<AppRowAction> = None;
+            let seg_labels: [&str; 3] = if is_selected_only {
+                ["Авто (мимо)", "Через VPN", "Блок"]
+            } else {
+                ["Авто (VPN)", "Мимо VPN", "Блок"]
+            };
+            let seg_widths: [f32; 3] = [94.0, 86.0, 56.0];
+            let seg_total_w: f32 = seg_widths.iter().sum();
+            let icon_ctx = ui.ctx().clone();
+            let c_vpn = Color32::from_rgb(0x7D, 0xD3, 0xFC);
+
+            let row_h = 48.0;
+            let installed_apps = &self.installed_apps;
+            let app_icons = &mut self.app_icons;
+
+            egui::ScrollArea::vertical()
+                .id_salt("apps_scroll")
+                .auto_shrink([false, false])
+                .show_rows(ui, row_h, shown_count, |ui, row_range| {
+                    for fi in row_range {
+                        let app = &installed_apps[filtered_indices[fi]];
+                        let tok_lc = format!("processname:{}", app.exe.to_ascii_lowercase());
+                        let in_block = current_rt
+                            .map(|rt| has_rule_line(&rt.block, &tok_lc))
+                            .unwrap_or(false);
+                        let in_direct = current_rt
+                            .map(|rt| has_rule_line(&rt.direct, &tok_lc))
+                            .unwrap_or(false);
+                        let in_proxy = current_rt
+                            .map(|rt| has_rule_line(&rt.proxy, &tok_lc))
+                            .unwrap_or(false);
+
+                        let active_seg = if in_block {
+                            2
+                        } else if is_selected_only {
+                            if in_proxy { 1 } else { 0 }
+                        } else if in_direct {
+                            1
+                        } else {
+                            0
+                        };
+
+                        let icon_key = if !app.path.is_empty() {
+                            app.path.as_str()
+                        } else {
+                            app.exe.as_str()
+                        };
+                        let icon_tid = app_icons.get_or_load(&icon_ctx, icon_key).map(|t| t.id());
+
+                        let (r, r_hover) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
+                        let p = ui.painter();
+                        if r_hover.hovered() {
+                            p.rect_filled(r, CornerRadius::same(6), pal.surface_hover);
                         }
-                        if cur_b == bi {
-                            p.rect_filled(br.shrink(1.0), CornerRadius::same(5), pal.surface_active);
+                        p.line_segment(
+                            [Pos2::new(r.left(), r.bottom() - 0.5), Pos2::new(r.right(), r.bottom() - 0.5)],
+                            Stroke::new(0.5_f32, pal.border_hairline),
+                        );
+
+                        // Real .exe icon or clean dot fallback
+                        let icon_center = Pos2::new(r.left() + 14.0, r.center().y);
+                        if let Some(tid) = icon_tid {
+                            let ir = Rect::from_center_size(icon_center, Vec2::splat(20.0));
+                            p.image(tid, ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        } else {
+                            let dot_col = if app.running { pal.status_low } else { pal.text_dim };
+                            p.circle_filled(icon_center, 3.5, dot_col);
                         }
-                        p.text(br.center(), Align2::CENTER_CENTER, *blbl, FontId::new(9.5, FontFamily::Proportional), if cur_b == bi { pal.text_primary } else { pal.text_muted });
-                        if bresp.clicked() {
-                            self.app_buckets.insert(exe.clone(), bi);
-                            let tok = format!("processName:{exe}");
-                            self.apply_rule_to_active_route(snap, &tok, bi);
-                            self.push_local_notice(format!("{exe} → {blbl}"));
+
+                        // Name + optional subtle green running dot + muted exe subtitle
+                        let text_left = r.left() + 34.0;
+                        let text_right = (r.right() - seg_total_w - 14.0).max(text_left + 40.0);
+                        let name_right = if app.running {
+                            (text_right - 14.0).max(text_left + 20.0)
+                        } else {
+                            text_right
+                        };
+                        let name_clip = Rect::from_min_max(Pos2::new(text_left, r.top()), Pos2::new(name_right, r.bottom()));
+                        let sub_clip = Rect::from_min_max(Pos2::new(text_left, r.top()), Pos2::new(text_right, r.bottom()));
+                        let name_font = FontId::new(12.2, FontFamily::Proportional);
+                        let name_gal = p.layout_no_wrap(app.name.clone(), name_font.clone(), pal.text_primary);
+                        p.with_clip_rect(name_clip).text(
+                            Pos2::new(text_left, r.top() + 17.0),
+                            Align2::LEFT_CENTER,
+                            &app.name,
+                            name_font,
+                            pal.text_primary,
+                        );
+                        if app.running {
+                            let dot_x = (text_left + name_gal.size().x + 8.0).min(text_right - 5.0);
+                            if dot_x > text_left + 6.0 {
+                                p.circle_filled(Pos2::new(dot_x, r.top() + 17.0), 2.8, pal.status_low);
+                            }
+                        }
+                        p.with_clip_rect(sub_clip).text(
+                            Pos2::new(text_left, r.top() + 33.0),
+                            Align2::LEFT_CENTER,
+                            &app.exe,
+                            FontId::monospace(9.8),
+                            pal.text_muted,
+                        );
+
+                        // Mode-aware segmented toggle
+                        let seg_rect = Rect::from_min_max(
+                            Pos2::new(r.right() - seg_total_w, r.center().y - 12.0),
+                            Pos2::new(r.right(), r.center().y + 12.0),
+                        );
+                        p.rect(
+                            seg_rect,
+                            CornerRadius::same(6),
+                            pal.surface_glass,
+                            Stroke::new(1.0_f32, pal.border_hairline),
+                            StrokeKind::Inside,
+                        );
+
+                        let mut seg_x = seg_rect.left();
+                        for (bi, blbl) in seg_labels.iter().enumerate() {
+                            let bw = seg_widths[bi];
+                            let br = Rect::from_min_max(
+                                Pos2::new(seg_x, seg_rect.top()),
+                                Pos2::new(seg_x + bw, seg_rect.bottom()),
+                            );
+                            seg_x += bw;
+                            let bresp = ui.interact(br, Id::new(("app_seg", &app.exe, fi, bi)), Sense::click());
+                            if bresp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            let p2 = ui.painter();
+                            if active_seg == bi {
+                                p2.rect_filled(br.shrink(1.0), CornerRadius::same(5), pal.surface_active);
+                            }
+                            let active_col = match (bi, is_selected_only) {
+                                (0, _) => pal.text_primary,
+                                (1, true) => c_vpn,
+                                (1, false) => pal.status_low,
+                                _ => pal.status_high,
+                            };
+                            p2.text(
+                                br.center(),
+                                Align2::CENTER_CENTER,
+                                *blbl,
+                                FontId::new(9.8, FontFamily::Proportional),
+                                if active_seg == bi { active_col } else { pal.text_muted },
+                            );
+                            if bresp.clicked() {
+                                match bi {
+                                    0 => {
+                                        if in_direct || in_proxy || in_block {
+                                            row_action = Some(AppRowAction::Auto(app.exe.clone()));
+                                        }
+                                    }
+                                    1 => {
+                                        let target_bucket = if is_selected_only { 0 } else { 1 };
+                                        row_action = Some(AppRowAction::SetBucket(
+                                            app.exe.clone(),
+                                            target_bucket,
+                                            *blbl,
+                                        ));
+                                    }
+                                    _ => {
+                                        row_action = Some(AppRowAction::SetBucket(
+                                            app.exe.clone(),
+                                            2,
+                                            *blbl,
+                                        ));
+                                    }
+                                }
+                            }
                         }
                     }
+                });
+
+            if let Some(action) = row_action {
+                match action {
+                    AppRowAction::Auto(exe) => {
+                        let tok = format!("processName:{exe}");
+                        self.remove_rule_from_active_route(snap, &tok);
+                        self.app_buckets.remove(&exe.to_ascii_lowercase());
+                        self.push_local_notice(format!("{exe} → Авто"));
+                    }
+                    AppRowAction::SetBucket(exe, target_bucket, label) => {
+                        let tok = format!("processName:{exe}");
+                        self.apply_rule_to_active_route(snap, &tok, target_bucket);
+                        self.app_buckets.insert(exe.to_ascii_lowercase(), target_bucket);
+                        self.push_local_notice(format!("{exe} → {label}"));
+                    }
                 }
-            });
+            }
             return;
         }
 
@@ -2955,6 +3437,9 @@ impl AetherApp {
             .and_then(|id| snap.routes.iter().find(|r| r.id == id))
             .or_else(|| snap.routes.iter().find(|r| r.active))
             .or_else(|| snap.routes.first());
+        if let Some(rt) = current {
+            self.route_default_proxy = rt.default_outbound != -2;
+        }
 
         let (direct_txt, proxy_txt, block_txt) = if let Some(rt) = current {
             (rt.direct.as_str(), rt.proxy.as_str(), rt.block.as_str())
@@ -2966,74 +3451,8 @@ impl AetherApp {
         let proxy_count = count_lines(proxy_txt);
         let block_count = count_lines(block_txt);
 
-        // Clear mode banner with 1-click default route toggle
-        let mode_dot_col = if self.route_default_proxy {
-            Color32::from_rgb(0x7D, 0xD3, 0xFC)
-        } else {
-            pal.status_low
-        };
-        let mode_banner_text = match (is_ru, self.route_default_proxy) {
-            (true, true) => "По умолчанию: весь трафик идёт через VPN — ниже исключения",
-            (true, false) => "По умолчанию: весь трафик идёт напрямую — ниже исключения",
-            (false, true) => "Default: all traffic goes through VPN — exceptions below",
-            (false, false) => "Default: all traffic goes direct — exceptions below",
-        };
-        let mut next_default_proxy = None;
-        egui::Frame::new()
-            .fill(pal.surface_glass)
-            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(egui::Margin::symmetric(10, 7))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                    ui.painter().circle_filled(dr.center(), 3.2, mode_dot_col);
-                    ui.label(
-                        egui::RichText::new(mode_banner_text)
-                            .size(11.0)
-                            .color(pal.text_secondary),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let direct_lbl = if is_ru { "Напрямую" } else { "Direct" };
-                        let vpn_lbl = if is_ru { "Через VPN" } else { "Through VPN" };
-                        if chip_button(ui, &pal, direct_lbl, !self.route_default_proxy).clicked()
-                            && self.route_default_proxy
-                        {
-                            next_default_proxy = Some(false);
-                        }
-                        ui.add_space(4.0);
-                        if chip_button(ui, &pal, vpn_lbl, self.route_default_proxy).clicked()
-                            && !self.route_default_proxy
-                        {
-                            next_default_proxy = Some(true);
-                        }
-                    });
-                });
-            });
-        if let Some(use_proxy) = next_default_proxy {
-            self.route_default_proxy = use_proxy;
-            if let Some(rt) = current {
-                let def_out = if use_proxy { -1 } else { -2 };
-                self.engine.update_route_simple(
-                    rt.id,
-                    rt.direct.clone(),
-                    rt.proxy.clone(),
-                    rt.block.clone(),
-                    def_out,
-                );
-            }
-            self.push_local_notice(if is_ru {
-                if use_proxy {
-                    "По умолчанию: весь трафик через VPN"
-                } else {
-                    "По умолчанию: весь трафик напрямую"
-                }
-            } else if use_proxy {
-                "Default: VPN"
-            } else {
-                "Default: Direct"
-            });
-        }
+        // Mutually exclusive app split mode selector + amber conflict warning card
+        self.draw_app_split_mode_strip(ui, pal, current);
 
         ui.add_space(8.0);
 
@@ -4822,6 +5241,7 @@ impl eframe::App for AetherApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let snap_for_qr = self.engine.snapshot();
         self.poll_qr_scan(&snap_for_qr);
+        self.poll_apps_load();
         while let Some(cmd) = self.tray.as_ref().and_then(|t| t.poll()) {
             match cmd {
                 TrayCommand::ShowHide => {
@@ -5243,66 +5663,6 @@ fn underlined_action(ui: &mut egui::Ui, pal: &ThemePalette, label: &str, primary
     let line_col = if primary { pal.border_rim_bright } else { pal.border_rim };
     ui.painter().line_segment([Pos2::new(r.left(), r.bottom() - 2.0), Pos2::new(r.right(), r.bottom() - 2.0)], Stroke::new(1.0_f32, line_col));
     resp
-}
-
-#[cfg(windows)]
-fn list_running_apps_win32() -> Vec<(String, String)> {
-    use std::collections::BTreeSet;
-    use windows_sys::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM};
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
-    };
-
-    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        if IsWindowVisible(hwnd) == 0 {
-            return 1;
-        }
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid == 0 {
-            return 1;
-        }
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h.is_null() {
-            return 1;
-        }
-        let mut buf = [0u16; 512];
-        let mut len = buf.len() as u32;
-        if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0 && len > 0 {
-            let full = String::from_utf16_lossy(&buf[..len as usize]);
-            if let Some(exe) = full.rsplit('\\').next() {
-                let set = &mut *(lparam as *mut BTreeSet<String>);
-                if !exe.is_empty() && !exe.eq_ignore_ascii_case("TextInputHost.exe") && !exe.eq_ignore_ascii_case("SystemSettings.exe") {
-                    set.insert(exe.to_string());
-                }
-            }
-        }
-        CloseHandle(h);
-        1
-    }
-
-    let mut set = BTreeSet::<String>::new();
-    unsafe {
-        EnumWindows(Some(cb), &mut set as *mut BTreeSet<String> as LPARAM);
-    }
-    set.into_iter()
-        .map(|exe| {
-            let display = exe
-                .strip_suffix(".exe")
-                .or_else(|| exe.strip_suffix(".EXE"))
-                .unwrap_or(&exe)
-                .to_string();
-            (display, exe)
-        })
-        .collect()
-}
-
-#[cfg(not(windows))]
-fn list_running_apps_win32() -> Vec<(String, String)> {
-    Vec::new()
 }
 
 fn draw_specular_ring(
@@ -5869,22 +6229,56 @@ fn describe_rule_token(token: &str, is_ru: bool) -> (&'static str, String) {
     (if is_ru { "Правило" } else { "Rule" }, t.to_string())
 }
 
+fn is_process_rule_line(line: &str) -> bool {
+    let t = line.trim().to_ascii_lowercase();
+    t.starts_with("processname:")
+        || t.starts_with("process_name:")
+        || t.starts_with("process:")
+        || t.starts_with("exe:")
+        || t.starts_with("processpath:")
+        || t.starts_with("process_path:")
+}
+
+fn strip_process_rules(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !is_process_rule_line(l))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn normalize_rule_key(s: &str) -> String {
+    let t = s.trim().to_ascii_lowercase();
+    if let Some(rest) = t
+        .strip_prefix("processname:")
+        .or_else(|| t.strip_prefix("process_name:"))
+        .or_else(|| t.strip_prefix("process:"))
+        .or_else(|| t.strip_prefix("exe:"))
+    {
+        format!("processname:{}", rest.trim())
+    } else if let Some(rest) = t
+        .strip_prefix("processpath:")
+        .or_else(|| t.strip_prefix("process_path:"))
+    {
+        format!("processpath:{}", rest.trim())
+    } else {
+        t
+    }
+}
+
+fn strip_rule_line(bucket_text: &str, rule_token: &str) -> String {
+    let target = normalize_rule_key(rule_token);
+    bucket_text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && normalize_rule_key(l) != target)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn has_rule_line(bucket_text: &str, needle_lc: &str) -> bool {
-    let norm = |s: &str| -> String {
-        let t = s.trim().to_ascii_lowercase();
-        if let Some(rest) = t
-            .strip_prefix("processname:")
-            .or_else(|| t.strip_prefix("process_name:"))
-            .or_else(|| t.strip_prefix("process:"))
-            .or_else(|| t.strip_prefix("exe:"))
-        {
-            format!("processname:{}", rest.trim())
-        } else {
-            t
-        }
-    };
-    let target = norm(needle_lc);
-    bucket_text.lines().any(|l| norm(l) == target)
+    let target = normalize_rule_key(needle_lc);
+    bucket_text.lines().any(|l| normalize_rule_key(l) == target)
 }
 
 fn format_bytes_short(bytes: u64) -> String {
@@ -6116,6 +6510,50 @@ mod tests {
             describe_rule_token("192.168.0.0/16", false),
             ("IP / CIDR", "192.168.0.0/16".to_string())
         );
+    }
+
+    #[test]
+    fn is_process_rule_line_detects_all_prefixes_case_insensitively() {
+        assert!(is_process_rule_line("processName:discord.exe"));
+        assert!(is_process_rule_line("  PROCESSNAME:Discord.EXE  "));
+        assert!(is_process_rule_line("process_name:steam.exe"));
+        assert!(is_process_rule_line("process:telegram.exe"));
+        assert!(is_process_rule_line("exe:obs64.exe"));
+        assert!(is_process_rule_line(r"processPath:C:\Games\game.exe"));
+        assert!(is_process_rule_line(r"PROCESS_PATH:C:\Apps\app.exe"));
+
+        assert!(!is_process_rule_line(""));
+        assert!(!is_process_rule_line("   "));
+        assert!(!is_process_rule_line("suffix:ru"));
+        assert!(!is_process_rule_line("domain:process.com"));
+        assert!(!is_process_rule_line("ruleset:geoip-ru"));
+        assert!(!is_process_rule_line("192.168.0.0/16"));
+        assert!(!is_process_rule_line("keyword:exe"));
+    }
+
+    #[test]
+    fn strip_process_rules_keeps_non_process_lines_intact() {
+        let input = "\
+suffix:ru
+processName:discord.exe
+domain:openai.com
+  PROCESS_NAME:steam.exe
+
+ruleset:geoip-ru
+process:telegram.exe
+exe:chrome.exe
+processPath:C:\\Program Files\\App\\app.exe
+process_path:C:\\Other\\tool.exe
+192.168.1.0/24
+";
+        let expected = "\
+suffix:ru
+domain:openai.com
+ruleset:geoip-ru
+192.168.1.0/24";
+        assert_eq!(strip_process_rules(input), expected);
+        assert_eq!(strip_process_rules("processName:a.exe\nexe:b.exe"), "");
+        assert_eq!(strip_process_rules("suffix:youtube.com\n1.1.1.1"), "suffix:youtube.com\n1.1.1.1");
     }
 
     #[test]

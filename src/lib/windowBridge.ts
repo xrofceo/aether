@@ -246,6 +246,7 @@ export interface RunningAppDto {
   name: string;
   exe: string;
   path: string;
+  running?: boolean;
 }
 
 export interface IpDiagnosticsDto {
@@ -302,10 +303,10 @@ export async function getCurrentWifiSsid(): Promise<string | null> {
 export async function listRunningApps(): Promise<RunningAppDto[]> {
   if (!isTauriEnv()) {
     return [
-      { name: 'Brave Browser', exe: 'brave.exe', path: 'C:\\Program Files\\Brave\\brave.exe' },
-      { name: 'Discord', exe: 'Discord.exe', path: 'C:\\Users\\AppData\\Discord.exe' },
-      { name: 'Telegram', exe: 'Telegram.exe', path: 'C:\\Users\\AppData\\Telegram.exe' },
-      { name: 'Steam', exe: 'steam.exe', path: 'C:\\Program Files (x86)\\Steam\\steam.exe' },
+      { name: 'Brave Browser', exe: 'brave.exe', path: 'C:\\Program Files\\Brave\\brave.exe', running: true },
+      { name: 'Discord', exe: 'Discord.exe', path: 'C:\\Users\\AppData\\Discord.exe', running: true },
+      { name: 'Telegram', exe: 'Telegram.exe', path: 'C:\\Users\\AppData\\Telegram.exe', running: false },
+      { name: 'Steam', exe: 'steam.exe', path: 'C:\\Program Files (x86)\\Steam\\steam.exe', running: false },
     ];
   }
   return invoke<RunningAppDto[]>('list_running_apps');

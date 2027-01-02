@@ -1,5 +1,6 @@
 //! Shared, Tauri-free core library for Aether native and lite desktop editions.
 
+pub mod apps;
 pub mod backup;
 pub mod diagnostics;
 pub mod elevation;
@@ -9,6 +10,7 @@ pub mod smart;
 pub mod sysproxy;
 pub mod updater;
 
+pub use apps::{list_installed_apps, InstalledApp};
 pub use backup::{
     parse_backup, serialize_backup, AetherBackup, BackupGroup, BackupRoute, BACKUP_FORMAT_VERSION,
 };

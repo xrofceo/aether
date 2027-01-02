@@ -2,7 +2,6 @@ use crate::commands::RuntimeTracker;
 use crate::sysproxy::SysProxyManager;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -33,6 +32,8 @@ pub struct RunningAppDto {
     pub name: String,
     pub exe: String,
     pub path: String,
+    #[serde(default)]
+    pub running: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -249,11 +250,195 @@ pub fn get_current_wifi_ssid() -> Result<Option<String>, String> {
 }
 
 #[derive(Debug, Deserialize)]
-struct PsProcessEntry {
-    #[serde(rename = "ProcessName")]
-    process_name: Option<String>,
-    #[serde(rename = "Path")]
+struct PsAppEntry {
+    #[serde(rename = "name")]
+    name: Option<String>,
+    #[serde(rename = "exe")]
+    exe: Option<String>,
+    #[serde(rename = "path")]
     path: Option<String>,
+    #[serde(rename = "running", default)]
+    running: bool,
+}
+
+fn is_noise_exe(exe: &str, display_name: &str) -> bool {
+    let exe_lc = exe.trim().to_ascii_lowercase();
+    if exe_lc.is_empty() || !exe_lc.ends_with(".exe") {
+        return true;
+    }
+
+    const NOISE_PREFIXES: &[&str] = &[
+        "unins",
+        "uninstall",
+        "setup",
+        "update",
+        "updater",
+        "crash",
+        "vcredist",
+        "dxsetup",
+    ];
+    if NOISE_PREFIXES.iter().any(|p| exe_lc.starts_with(p)) {
+        return true;
+    }
+
+    const NOISE_SUBSTRINGS: &[&str] = &[
+        "uninstall",
+        "crashpad",
+        "crashhandler",
+        "crashreporter",
+    ];
+    if NOISE_SUBSTRINGS.iter().any(|s| exe_lc.contains(s)) {
+        return true;
+    }
+
+    const NOISE_EXACT: &[&str] = &[
+        "msiexec.exe",
+        "werfault.exe",
+        "wermgr.exe",
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "conhost.exe",
+        "svchost.exe",
+        "rundll32.exe",
+        "dllhost.exe",
+        "csrss.exe",
+        "lsass.exe",
+        "smss.exe",
+        "wininit.exe",
+        "winlogon.exe",
+        "services.exe",
+        "fontdrvhost.exe",
+        "dwm.exe",
+        "sihost.exe",
+        "taskhostw.exe",
+        "ctfmon.exe",
+        "wmiprvse.exe",
+        "searchindexer.exe",
+        "searchhost.exe",
+        "searchapp.exe",
+        "searchprotocolhost.exe",
+        "searchfilterhost.exe",
+        "audiodg.exe",
+        "spoolsv.exe",
+        "trustedinstaller.exe",
+        "tiworker.exe",
+        "smartscreen.exe",
+        "securityhealthservice.exe",
+        "securityhealthsystray.exe",
+        "runtimebroker.exe",
+        "backgroundtaskhost.exe",
+        "applicationframehost.exe",
+        "startmenuexperiencehost.exe",
+        "shellexperiencehost.exe",
+        "textinputhost.exe",
+        "systemsettings.exe",
+        "useroobebroker.exe",
+        "lockapp.exe",
+        "widgets.exe",
+        "widgetservice.exe",
+        "msedgewebview2.exe",
+        "webviewhost.exe",
+        "notification_helper.exe",
+        "elevate.exe",
+        "helper.exe",
+        "chcp.exe",
+        "findstr.exe",
+        "netsh.exe",
+        "reg.exe",
+        "sc.exe",
+        "tasklist.exe",
+    ];
+    if NOISE_EXACT.contains(&exe_lc.as_str()) {
+        return true;
+    }
+
+    let name_lc = display_name.trim().to_lowercase();
+    if name_lc.starts_with("uninstall ")
+        || name_lc == "uninstall"
+        || name_lc.starts_with("удалить ")
+        || name_lc.starts_with("деинсталляция")
+    {
+        return true;
+    }
+
+    false
+}
+
+fn normalize_and_dedupe_apps(entries: Vec<PsAppEntry>) -> Vec<RunningAppDto> {
+    let mut by_exe: std::collections::HashMap<String, RunningAppDto> =
+        std::collections::HashMap::new();
+
+    for entry in entries {
+        let path = entry
+            .path
+            .map(|p| p.trim().trim_matches('"').to_string())
+            .unwrap_or_default();
+        if path.is_empty() {
+            continue;
+        }
+
+        let path_obj = Path::new(&path);
+        let exe = entry
+            .exe
+            .map(|e| e.trim().to_string())
+            .filter(|e| !e.is_empty())
+            .or_else(|| {
+                path_obj
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .filter(|e| !e.is_empty())
+            })
+            .unwrap_or_default();
+        if exe.is_empty() {
+            continue;
+        }
+
+        let stem = Path::new(&exe)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let name = entry
+            .name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| stem.clone());
+        if name.is_empty() || is_noise_exe(&exe, &name) {
+            continue;
+        }
+
+        let key = exe.to_ascii_lowercase();
+        if let Some(existing) = by_exe.get_mut(&key) {
+            existing.running |= entry.running;
+            if existing.path.is_empty() && !path.is_empty() {
+                existing.path = path;
+            }
+            let existing_is_stem = existing.name.eq_ignore_ascii_case(&stem);
+            let incoming_is_stem = name.eq_ignore_ascii_case(&stem);
+            if existing_is_stem && !incoming_is_stem && name.len() <= 80 {
+                existing.name = name;
+            }
+        } else {
+            by_exe.insert(
+                key,
+                RunningAppDto {
+                    name,
+                    exe,
+                    path,
+                    running: entry.running,
+                },
+            );
+        }
+    }
+
+    let mut apps: Vec<RunningAppDto> = by_exe.into_values().collect();
+    apps.sort_by(|a, b| {
+        b.running
+            .cmp(&a.running)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.exe.to_ascii_lowercase().cmp(&b.exe.to_ascii_lowercase()))
+    });
+    apps
 }
 
 #[tauri::command]
@@ -263,71 +448,124 @@ pub fn list_running_apps() -> Result<Vec<RunningAppDto>, String> {
         use std::os::windows::process::CommandExt;
         use std::process::Command;
 
-        let script = "Get-Process | Where-Object { $_.Path -and $_.MainWindowHandle -ne 0 } | Select-Object -Unique ProcessName, Path | ConvertTo-Json -Compress";
+        let script = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$noiseRe = '^(unins|uninstall|setup|update|updater|crash|vcredist|dxsetup)|uninstall|crashpad|crashhandler|crashreporter|^(msiexec|werfault|wermgr|cmd|powershell|pwsh|conhost|svchost|rundll32|dllhost|csrss|lsass|smss|wininit|winlogon|services|fontdrvhost|dwm|sihost|taskhostw|ctfmon|wmiprvse|searchindexer|searchhost|searchapp|searchprotocolhost|searchfilterhost|audiodg|spoolsv|trustedinstaller|tiworker|smartscreen|securityhealthservice|securityhealthsystray|runtimebroker|backgroundtaskhost|applicationframehost|startmenuexperiencehost|shellexperiencehost|textinputhost|systemsettings|useroobebroker|lockapp|widgets|widgetservice|msedgewebview2|webviewhost|notification_helper|elevate|helper|chcp|findstr|netsh|reg|sc|tasklist)\.exe$'
+$results = New-Object 'System.Collections.Generic.List[object]'
+$seenKeys = @{}
+
+function Add-AppItem([string]$Name, [string]$Path, [bool]$Running) {
+  if (-not $Path) { return }
+  $p = ($Path -replace ',\s*-?\d+$', '').Trim().Trim('"')
+  $p = [Environment]::ExpandEnvironmentVariables($p)
+  if (-not $p -or $p -notmatch '\.exe$') { return }
+  $exe = [IO.Path]::GetFileName($p)
+  if (-not $exe -or $exe -match $noiseRe) { return }
+  $n = if ($Name -and $Name.Trim()) { $Name.Trim() } else { [IO.Path]::GetFileNameWithoutExtension($exe) }
+  if ($n -match '^(?i)(uninstall\b|удалить\b|деинсталляция)') { return }
+  $key = $exe.ToLowerInvariant()
+  if ($seenKeys.ContainsKey($key)) {
+    $idx = $seenKeys[$key]
+    $cur = $results[$idx]
+    if ($Running) { $cur.running = $true }
+    if (-not $cur.path -and $p) { $cur.path = $p }
+    $stem = [IO.Path]::GetFileNameWithoutExtension($exe)
+    if ($cur.name -ieq $stem -and $n -ine $stem -and $n.Length -le 80) { $cur.name = $n }
+  } else {
+    $seenKeys[$key] = $results.Count
+    $results.Add([pscustomobject]@{ name = $n; exe = $exe; path = $p; running = $Running })
+  }
+}
+
+Get-Process | Where-Object { $_.Path } | ForEach-Object {
+  Add-AppItem $_.ProcessName $_.Path $true
+}
+
+$regPaths = @(
+  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+)
+Get-ItemProperty -Path $regPaths -ErrorAction SilentlyContinue | ForEach-Object {
+  $dn = $_.DisplayName
+  if (-not $dn -or -not $dn.Trim()) { return }
+  if ($_.SystemComponent -eq 1) { return }
+  $exePath = $null
+  if ($_.DisplayIcon) {
+    $raw = ($_.DisplayIcon -replace ',\s*-?\d+$', '').Trim().Trim('"')
+    $raw = [Environment]::ExpandEnvironmentVariables($raw)
+    if ($raw -match '\.exe$' -and [IO.File]::Exists($raw)) { $exePath = $raw }
+  }
+  if (-not $exePath -and $_.InstallLocation) {
+    $dir = $_.InstallLocation.Trim().Trim('"')
+    if ($dir -and (Test-Path -LiteralPath $dir -PathType Container)) {
+      $cands = Get-ChildItem -LiteralPath $dir -Filter '*.exe' -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notmatch $noiseRe }
+      $dnCompact = $dn -replace '\s+', ''
+      $best = $cands | Where-Object { $_.BaseName -ieq $dnCompact } | Select-Object -First 1
+      if (-not $best) { $best = $cands | Sort-Object Length -Descending | Select-Object -First 1 }
+      if ($best) { $exePath = $best.FullName }
+    }
+  }
+  if ($exePath) { Add-AppItem $dn $exePath $false }
+}
+
+$shell = New-Object -ComObject WScript.Shell
+$smDirs = @(
+  "$env:ProgramData\Microsoft\Windows\Start Menu\Programs",
+  "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
+)
+foreach ($d in $smDirs) {
+  if (-not $d -or -not (Test-Path -LiteralPath $d)) { continue }
+  Get-ChildItem -LiteralPath $d -Filter '*.lnk' -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+    try {
+      $sc = $shell.CreateShortcut($_.FullName)
+      $tp = $sc.TargetPath
+      if ($tp -and $tp -match '\.exe$' -and [IO.File]::Exists($tp)) {
+        Add-AppItem $_.BaseName $tp $false
+      }
+    } catch {}
+  }
+}
+
+ConvertTo-Json -InputObject $results.ToArray() -Compress -Depth 2
+"#;
+
         let output = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                script,
+            ])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("Failed to invoke PowerShell: {e}"))?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("PowerShell process listing failed: {}", stderr.trim()));
+            return Err(format!("PowerShell app listing failed: {}", stderr.trim()));
         }
 
         let raw = String::from_utf8_lossy(&output.stdout);
-        let trimmed = raw.trim();
+        let trimmed = raw.trim().trim_start_matches('\u{feff}');
         if trimmed.is_empty() {
             return Ok(Vec::new());
         }
 
-        let entries: Vec<PsProcessEntry> = if trimmed.starts_with('[') {
+        let entries: Vec<PsAppEntry> = if trimmed.starts_with('[') {
             serde_json::from_str(trimmed)
-                .map_err(|e| format!("Failed to parse process list JSON: {e}"))?
+                .map_err(|e| format!("Failed to parse app list JSON: {e}"))?
         } else {
-            let single: PsProcessEntry = serde_json::from_str(trimmed)
-                .map_err(|e| format!("Failed to parse process JSON: {e}"))?;
+            let single: PsAppEntry = serde_json::from_str(trimmed)
+                .map_err(|e| format!("Failed to parse app JSON: {e}"))?;
             vec![single]
         };
 
-        let mut seen = HashSet::new();
-        let mut apps = Vec::new();
-        for entry in entries {
-            let Some(path) = entry.path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty())
-            else {
-                continue;
-            };
-            let name = entry
-                .process_name
-                .map(|n| n.trim().to_string())
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| {
-                    Path::new(&path)
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_default()
-                });
-            if name.is_empty() {
-                continue;
-            }
-            let exe = Path::new(&path)
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| format!("{name}.exe"));
-
-            let key = exe.to_ascii_lowercase();
-            if seen.insert(key) {
-                apps.push(RunningAppDto { name, exe, path });
-            }
-        }
-
-        apps.sort_by(|a, b| {
-            a.name
-                .to_ascii_lowercase()
-                .cmp(&b.name.to_ascii_lowercase())
-                .then_with(|| a.exe.to_ascii_lowercase().cmp(&b.exe.to_ascii_lowercase()))
-        });
-        Ok(apps)
+        Ok(normalize_and_dedupe_apps(entries))
     }
 
     #[cfg(not(windows))]
@@ -803,8 +1041,60 @@ pub fn spawn_global_hotkeys(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_subscription_userinfo, parse_wifi_ssid, SubscriptionUserInfoDto,
+        normalize_and_dedupe_apps, parse_subscription_userinfo, parse_wifi_ssid, PsAppEntry,
+        SubscriptionUserInfoDto,
     };
+
+    #[test]
+    fn dedupes_filters_noise_and_sorts_running_first() {
+        let entries = vec![
+            PsAppEntry {
+                name: Some("unins000".into()),
+                exe: Some("unins000.exe".into()),
+                path: Some("C:\\App\\unins000.exe".into()),
+                running: false,
+            },
+            PsAppEntry {
+                name: Some("svchost".into()),
+                exe: Some("svchost.exe".into()),
+                path: Some("C:\\Windows\\System32\\svchost.exe".into()),
+                running: true,
+            },
+            PsAppEntry {
+                name: Some("discord".into()),
+                exe: Some("Discord.exe".into()),
+                path: Some("C:\\Users\\a\\Discord.exe".into()),
+                running: true,
+            },
+            PsAppEntry {
+                name: Some("Discord".into()),
+                exe: Some("discord.exe".into()),
+                path: Some("C:\\Users\\a\\Discord.exe".into()),
+                running: false,
+            },
+            PsAppEntry {
+                name: Some("Alpha App".into()),
+                exe: Some("alpha.exe".into()),
+                path: Some("C:\\Program Files\\Alpha\\alpha.exe".into()),
+                running: false,
+            },
+            PsAppEntry {
+                name: Some("Zebra".into()),
+                exe: Some("zebra.exe".into()),
+                path: Some("C:\\Program Files\\Zebra\\zebra.exe".into()),
+                running: false,
+            },
+        ];
+
+        let res = normalize_and_dedupe_apps(entries);
+        assert_eq!(res.len(), 3);
+        assert_eq!(res[0].exe, "Discord.exe");
+        assert!(res[0].running);
+        assert_eq!(res[1].name, "Alpha App");
+        assert!(!res[1].running);
+        assert_eq!(res[2].name, "Zebra");
+        assert!(!res[2].running);
+    }
 
     #[test]
     fn parses_subscription_userinfo_standard_and_partial() {

@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { GripVertical, Plus, Search, Share2, X } from 'lucide-react';
+import { AlertTriangle, GripVertical, Plus, RotateCw, Search, Share2, X } from 'lucide-react';
 import { useAether } from '../../state/AetherContext';
 import { useFeatures } from '../../state/FeaturesContext';
 import { useI18n } from '../../i18n';
@@ -169,6 +169,27 @@ function splitRuleLines(raw: string): string[] {
     .filter(Boolean);
 }
 
+function isProcessRuleLine(line: string): boolean {
+  return /^(?:processname|process_name|processpath|process_path|process|exe)\s*:/i.test(
+    line.trim(),
+  );
+}
+
+function stripProcessRuleLines(raw: string): string {
+  const kept = splitRuleLines(raw).filter((l) => !isProcessRuleLine(l));
+  return kept.length > 0 ? `${kept.join('\n')}\n` : '';
+}
+
+function stripAppRuleLines(raw: string, exe: string): string {
+  const exeLower = exe.trim().toLowerCase();
+  const kept = splitRuleLines(raw).filter((line) => {
+    const match = /^(?:processname|process_name|process|exe)\s*:\s*(.+)$/i.exec(line);
+    if (!match) return true;
+    return match[1].trim().toLowerCase() !== exeLower;
+  });
+  return kept.length > 0 ? `${kept.join('\n')}\n` : '';
+}
+
 function removeLineAt(raw: string, index: number): string {
   const lines = splitRuleLines(raw);
   lines.splice(index, 1);
@@ -324,6 +345,9 @@ export function RoutingTab() {
   const [checkQuery, setCheckQuery] = useState('');
   const [runningApps, setRunningApps] = useState<RunningAppDto[]>([]);
   const [loadingApps, setLoadingApps] = useState(false);
+  const [appSearch, setAppSearch] = useState('');
+  const [appFilter, setAppFilter] = useState<'all' | 'running'>('all');
+  const appsReqIdRef = useRef(0);
   const [dragRuleIdx, setDragRuleIdx] = useState<number | null>(null);
   const [ruleOrder, setRuleOrder] = useState<string[]>([]);
 
@@ -364,6 +388,16 @@ export function RoutingTab() {
 
   const isRu = locale === 'ru';
   const currentLines = useMemo(() => splitRuleLines(currentText), [currentText]);
+
+  const hasDirectApps = useMemo(
+    () => splitRuleLines(draftDirect).some(isProcessRuleLine),
+    [draftDirect],
+  );
+  const hasProxyApps = useMemo(
+    () => splitRuleLines(draftProxy).some(isProcessRuleLine),
+    [draftProxy],
+  );
+  const hasAppSplitConflict = hasDirectApps && hasProxyApps;
 
   const handleQuickAdd = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -433,22 +467,48 @@ export function RoutingTab() {
     setRuleOrder(activeRoute.rules.map((r) => r.id));
   }, [activeRoute?.id, activeRoute?.rules.length]);
 
-  useEffect(() => {
-    if (subView !== 'apps') return;
-    let active = true;
+  const loadApps = useCallback(async () => {
+    const reqId = ++appsReqIdRef.current;
     setLoadingApps(true);
-    void listRunningApps()
-      .then((apps) => {
-        if (active) setRunningApps(apps);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setLoadingApps(false);
-      });
+    try {
+      const apps = await listRunningApps();
+      if (appsReqIdRef.current === reqId) {
+        setRunningApps(apps);
+      }
+    } catch {
+      // Keep existing list on transient errors
+    } finally {
+      if (appsReqIdRef.current === reqId) {
+        setLoadingApps(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (subView !== 'apps' || isAndroidEnv()) return;
+    void loadApps();
     return () => {
-      active = false;
+      appsReqIdRef.current += 1;
     };
-  }, [subView]);
+  }, [subView, loadApps]);
+
+  const runningAppsCount = useMemo(
+    () => runningApps.filter((a) => Boolean(a.running)).length,
+    [runningApps],
+  );
+
+  const filteredApps = useMemo(() => {
+    const q = appSearch.trim().toLowerCase();
+    return runningApps.filter((app) => {
+      if (appFilter === 'running' && !app.running) return false;
+      if (!q) return true;
+      return (
+        app.name.toLowerCase().includes(q) ||
+        app.exe.toLowerCase().includes(q) ||
+        app.path.toLowerCase().includes(q)
+      );
+    });
+  }, [runningApps, appFilter, appSearch]);
 
   const orderedRules = useMemo(() => {
     if (!activeRoute) return [];
@@ -463,36 +523,100 @@ export function RoutingTab() {
 
   const setAppRule = (exe: string, target: SimpleBucket) => {
     const line = `processName:${exe}`;
-    const strip = (txt: string) =>
-      txt
-        .split(/\r?\n/)
-        .filter((l) => l.trim().toLowerCase() !== line.toLowerCase())
-        .join('\n');
-    const nextDirect = target === 'direct' ? mergeLines(strip(draftDirect), [line]) : strip(draftDirect);
-    const nextProxy = target === 'proxy' ? mergeLines(strip(draftProxy), [line]) : strip(draftProxy);
-    const nextBlock = target === 'block' ? mergeLines(strip(draftBlock), [line]) : strip(draftBlock);
+    const nextDirect =
+      target === 'direct'
+        ? mergeLines(stripAppRuleLines(draftDirect, exe), [line])
+        : stripAppRuleLines(draftDirect, exe);
+    const nextProxy =
+      target === 'proxy'
+        ? mergeLines(stripAppRuleLines(draftProxy, exe), [line])
+        : stripAppRuleLines(draftProxy, exe);
+    const nextBlock =
+      target === 'block'
+        ? mergeLines(stripAppRuleLines(draftBlock, exe), [line])
+        : stripAppRuleLines(draftBlock, exe);
     setDraftDirect(nextDirect);
     setDraftProxy(nextProxy);
     setDraftBlock(nextBlock);
     setDirty(true);
-    void persistSimple(nextDirect, nextProxy, nextBlock, draftDefaultOut, `${exe} → ${target.toUpperCase()}`);
+    void persistSimple(
+      nextDirect,
+      nextProxy,
+      nextBlock,
+      draftDefaultOut,
+      `${exe} → ${isRu ? BUCKET_META[target].shortLabelRu : BUCKET_META[target].shortLabel}`,
+    );
+  };
+
+  const clearAppRule = (exe: string) => {
+    const nextDirect = stripAppRuleLines(draftDirect, exe);
+    const nextProxy = stripAppRuleLines(draftProxy, exe);
+    const nextBlock = stripAppRuleLines(draftBlock, exe);
+    setDraftDirect(nextDirect);
+    setDraftProxy(nextProxy);
+    setDraftBlock(nextBlock);
+    setDirty(true);
+    void persistSimple(
+      nextDirect,
+      nextProxy,
+      nextBlock,
+      draftDefaultOut,
+      `${exe} → ${isRu ? 'авто' : 'auto'}`,
+    );
   };
 
   const getAppBucket = (exe: string): SimpleBucket | null => {
-    const line = `processname:${exe.toLowerCase()}`;
-    const alt = `process:${exe.toLowerCase()}`;
+    const exeLower = exe.trim().toLowerCase();
     const matches = (txt: string) =>
-      txt
-        .toLowerCase()
-        .split(/\r?\n/)
-        .some((l) => {
-          const t = l.trim();
-          return t === line || t === alt;
-        });
+      splitRuleLines(txt).some((line) => {
+        const match = /^(?:processname|process_name|process|exe)\s*:\s*(.+)$/i.exec(line);
+        return Boolean(match && match[1].trim().toLowerCase() === exeLower);
+      });
     if (matches(draftDirect)) return 'direct';
     if (matches(draftProxy)) return 'proxy';
     if (matches(draftBlock)) return 'block';
     return null;
+  };
+
+  const handleSelectRoutingMode = (mode: -1 | -2) => {
+    if (draftDefaultOut === mode) return;
+    setDraftDefaultOut(mode);
+    setDirty(true);
+    void persistSimple(
+      draftDirect,
+      draftProxy,
+      draftBlock,
+      mode,
+      mode === -1
+        ? isRu
+          ? 'Режим: Обход (мимо VPN).'
+          : 'Mode: Bypass (direct exceptions).'
+        : isRu
+          ? 'Режим: Только выбранные (через VPN).'
+          : 'Mode: Selected only (VPN exceptions).',
+    );
+  };
+
+  const handleResolveAppConflict = (mode: -1 | -2) => {
+    const nextDirect = mode === -2 ? stripProcessRuleLines(draftDirect) : draftDirect;
+    const nextProxy = mode === -1 ? stripProcessRuleLines(draftProxy) : draftProxy;
+    setDraftDirect(nextDirect);
+    setDraftProxy(nextProxy);
+    setDraftDefaultOut(mode);
+    setDirty(true);
+    void persistSimple(
+      nextDirect,
+      nextProxy,
+      draftBlock,
+      mode,
+      mode === -1
+        ? isRu
+          ? 'Оставлен только обход (Direct).'
+          : 'Kept Bypass (Direct) only.'
+        : isRu
+          ? 'Оставлены только выбранные (VPN).'
+          : 'Kept Selected (VPN) only.',
+    );
   };
 
   const persistSimple = async (
@@ -650,6 +774,110 @@ export function RoutingTab() {
     );
   };
 
+  const renderAppRoutingModeSelector = () => {
+    const modes: Array<{ value: -1 | -2; title: string; desc: string }> = [
+      {
+        value: -1,
+        title: isRu ? 'Обход (мимо VPN)' : 'Bypass (outside VPN)',
+        desc: isRu
+          ? 'Все приложения идут через VPN, кроме указанных в «Напрямую». Блок работает всегда.'
+          : 'All apps go through VPN except those listed in Direct. Block always applies.',
+      },
+      {
+        value: -2,
+        title: isRu ? 'Только выбранные (через VPN)' : 'Selected only (via VPN)',
+        desc: isRu
+          ? 'Только приложения из «Через VPN» идут через VPN, остальные мимо. Блок работает всегда.'
+          : 'Only apps listed in VPN go through VPN; the rest go direct. Block always applies.',
+      },
+    ];
+
+    return (
+      <div className="mb-3 grid grid-cols-1 sm:grid-cols-2 gap-2 shrink-0">
+        {modes.map((m) => {
+          const active = draftDefaultOut === m.value;
+          return (
+            <button
+              key={m.value}
+              type="button"
+              aria-pressed={active}
+              disabled={!activeRoute || saving}
+              onClick={() => handleSelectRoutingMode(m.value)}
+              className={`text-left rounded-[9px] border px-3 py-2 transition-colors disabled:opacity-50 ${
+                active
+                  ? 'border-[var(--border-rim-bright)] bg-[var(--surface-glass-active)]'
+                  : 'border-[var(--border-hairline)] bg-[var(--surface-glass)] hover:border-[var(--border-rim)]'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className={`h-2 w-2 rounded-full border shrink-0 transition-colors ${
+                    active
+                      ? 'border-[#4EA885] bg-[#4EA885]'
+                      : 'border-[var(--border-rim)] bg-transparent'
+                  }`}
+                />
+                <span
+                  className={`text-[12px] font-medium ${
+                    active ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {m.title}
+                </span>
+              </div>
+              <p className="mt-1 pl-4 text-[10.5px] leading-[1.35] text-[var(--text-muted)]">
+                {m.desc}
+              </p>
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const renderAppConflictBanner = () => {
+    if (!hasAppSplitConflict) return null;
+    return (
+      <div
+        role="alert"
+        className="mb-3 rounded-[9px] border border-amber-400/35 bg-amber-500/10 px-3 py-2.5 shrink-0"
+      >
+        <div className="flex items-start gap-2">
+          <AlertTriangle
+            className="h-3.5 w-3.5 text-amber-300 shrink-0 mt-0.5"
+            strokeWidth={1.7}
+          />
+          <div className="flex-1 min-w-0">
+            <p className="text-[11.5px] leading-[1.4] text-amber-100">
+              {isRu
+                ? 'Одновременно заданы приложения и в «Напрямую», и в «Через VPN» — правила могут конфликтовать и часть программ может работать нестабильно. Выберите один режим:'
+                : 'Apps are listed in both Direct and VPN — rules may conflict and some programs may behave unpredictably. Choose one mode:'}
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={!activeRoute || saving}
+                onClick={() => handleResolveAppConflict(-1)}
+                className="h-[24px] px-2.5 rounded-[6px] border border-amber-300/40 bg-amber-400/15 text-[11px] font-medium text-amber-50 hover:bg-amber-400/25 disabled:opacity-50 transition-colors"
+              >
+                {isRu ? 'Только обход (Direct)' : 'Bypass only (Direct)'}
+              </button>
+              <button
+                type="button"
+                disabled={!activeRoute || saving}
+                onClick={() => handleResolveAppConflict(-2)}
+                className="h-[24px] px-2.5 rounded-[6px] border border-amber-300/40 bg-amber-400/15 text-[11px] font-medium text-amber-50 hover:bg-amber-400/25 disabled:opacity-50 transition-colors"
+              >
+                {isRu ? 'Только выбранные (VPN)' : 'Selected only (VPN)'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="flex flex-col flex-1 min-h-full">
       {/* Sub-navigation underline strip */}
@@ -794,35 +1022,8 @@ export function RoutingTab() {
 
       {subView === 'editor' && (
         <div className="flex flex-col flex-1 min-h-0">
-          {/* Plain-language default mode line with 1-click toggle */}
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-[9px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] px-3 py-2 shrink-0">
-            <span className="text-[12px] text-[var(--text-secondary)] leading-snug">
-              {draftDefaultOut === -1
-                ? isRu
-                  ? 'По умолчанию: весь трафик идёт через VPN — ниже исключения'
-                  : 'Default: all traffic goes through VPN — exceptions below'
-                : isRu
-                  ? 'По умолчанию: весь трафик идёт напрямую — ниже исключения'
-                  : 'Default: all traffic goes direct — exceptions below'}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setDraftDefaultOut(draftDefaultOut === -1 ? -2 : -1);
-                setDirty(true);
-                setSaveOk(null);
-              }}
-              className="inline-flex items-center h-[24px] px-2.5 rounded-[6px] border border-[var(--border-rim)] bg-[var(--surface-glass-active)] text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-rim-bright)] transition-colors shrink-0"
-            >
-              {draftDefaultOut === -1
-                ? isRu
-                  ? 'Сменить на: напрямую'
-                  : 'Switch to Direct'
-                : isRu
-                  ? 'Сменить на: через VPN'
-                  : 'Switch to VPN'}
-            </button>
-          </div>
+          {renderAppRoutingModeSelector()}
+          {renderAppConflictBanner()}
 
           {/* Quick-Add Visual Rule Builder */}
           <form
@@ -1238,51 +1439,203 @@ export function RoutingTab() {
         isAndroidEnv() ? (
           <AndroidAppSplitPanel />
         ) : (
-        <div className="flex flex-col flex-1">
-          {loadingApps ? (
-            <div className="py-12 text-center text-[12px] text-[var(--text-muted)]">
-              Loading apps...
+        <div className="flex flex-col flex-1 min-h-0">
+          {renderAppRoutingModeSelector()}
+          {renderAppConflictBanner()}
+
+          {/* Search, filter chips, and refresh */}
+          <div className="mb-3 flex flex-wrap items-center gap-2 shrink-0">
+            <div className="relative flex-1 min-w-[180px]">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[var(--text-muted)]"
+                strokeWidth={1.5}
+              />
+              <input
+                type="text"
+                value={appSearch}
+                onChange={(e) => setAppSearch(e.target.value)}
+                placeholder={isRu ? 'Поиск приложения...' : 'Search app...'}
+                aria-label={isRu ? 'Поиск приложения' : 'Search app'}
+                className="w-full h-[30px] pl-8 pr-2.5 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-dim)] focus:border-[var(--border-rim-bright)] focus:outline-none focus-visible:shadow-none"
+              />
             </div>
-          ) : runningApps.length === 0 ? (
+
+            <div className="inline-flex rounded-[7px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] p-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setAppFilter('all')}
+                className={`h-[24px] px-2.5 rounded-[5px] text-[11px] tabular-nums transition-colors ${
+                  appFilter === 'all'
+                    ? 'bg-[var(--surface-glass-active)] text-[var(--text-primary)] font-medium'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {isRu ? `Все (${runningApps.length})` : `All (${runningApps.length})`}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAppFilter('running')}
+                className={`h-[24px] px-2.5 rounded-[5px] text-[11px] tabular-nums transition-colors ${
+                  appFilter === 'running'
+                    ? 'bg-[var(--surface-glass-active)] text-[var(--text-primary)] font-medium'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {isRu ? `Запущено (${runningAppsCount})` : `Running (${runningAppsCount})`}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={loadingApps}
+              onClick={() => void loadApps()}
+              aria-label={isRu ? 'Обновить список приложений' : 'Refresh apps list'}
+              title={isRu ? 'Обновить список приложений' : 'Refresh apps list'}
+              className="inline-flex h-[30px] w-[30px] items-center justify-center rounded-[7px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] text-[var(--text-secondary)] hover:border-[var(--border-rim)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors shrink-0"
+            >
+              <RotateCw
+                className={`h-3.5 w-3.5 ${loadingApps ? 'animate-spin' : ''}`}
+                strokeWidth={1.6}
+              />
+            </button>
+          </div>
+
+          {loadingApps && runningApps.length === 0 ? (
             <div className="py-12 text-center text-[12px] text-[var(--text-muted)]">
-              No windowed apps detected.
+              {isRu ? 'Сканирование приложений...' : 'Scanning installed apps...'}
+            </div>
+          ) : filteredApps.length === 0 ? (
+            <div className="py-12 text-center text-[12px] text-[var(--text-muted)]">
+              {runningApps.length === 0
+                ? isRu
+                  ? 'Приложения не найдены.'
+                  : 'No apps detected.'
+                : isRu
+                  ? 'Ничего не найдено по фильтру.'
+                  : 'No apps match the current filter.'}
             </div>
           ) : (
-            <div className="flex flex-col">
-              {runningApps.map((app) => {
+            <div className="flex flex-col overflow-y-auto aether-scroll">
+              {filteredApps.map((app) => {
                 const current = getAppBucket(app.exe);
+                const isBypassMode = draftDefaultOut !== -2;
+                const autoLabel = isBypassMode
+                  ? isRu
+                    ? 'VPN (авто)'
+                    : 'VPN (auto)'
+                  : isRu
+                    ? 'Мимо (авто)'
+                    : 'Direct (auto)';
+                const middleTarget: SimpleBucket = isBypassMode ? 'direct' : 'proxy';
+                const middleLabel = isBypassMode
+                  ? isRu
+                    ? 'Мимо VPN'
+                    : 'Bypass'
+                  : isRu
+                    ? 'Через VPN'
+                    : 'Via VPN';
+                const hasOppositeOverride =
+                  (isBypassMode && current === 'proxy') ||
+                  (!isBypassMode && current === 'direct');
+
                 return (
                   <div
-                    key={app.path}
-                    className="h-[44px] flex items-center justify-between gap-3 border-b border-[var(--border-hairline)]"
+                    key={`${app.exe.toLowerCase()}-${app.path}`}
+                    className="min-h-[48px] py-1.5 flex items-center justify-between gap-3 border-b border-[var(--border-hairline)]"
                   >
-                    <div className="min-w-0">
-                      <div className="text-[12.5px] text-[var(--text-primary)] truncate">
-                        {app.name}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {app.running && (
+                          <span
+                            className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0"
+                            title={isRu ? 'Запущено' : 'Running'}
+                          />
+                        )}
+                        <span className="text-[12.5px] text-[var(--text-primary)] truncate">
+                          {app.name}
+                        </span>
+                        {app.running && (
+                          <span className="text-[10px] text-emerald-400/80 shrink-0">
+                            {isRu ? 'запущено' : 'running'}
+                          </span>
+                        )}
+                        {hasOppositeOverride && (
+                          <span
+                            className="inline-flex items-center h-[16px] px-1.5 rounded-[4px] border border-amber-400/35 bg-amber-500/10 text-[9.5px] text-amber-200 shrink-0"
+                            title={
+                              isRu
+                                ? 'Правило из противоположного режима — может конфликтовать'
+                                : 'Rule from opposite mode — may conflict'
+                            }
+                          >
+                            {current === 'proxy'
+                              ? isRu
+                                ? 'Через VPN'
+                                : 'VPN'
+                              : isRu
+                                ? 'Напрямую'
+                                : 'Direct'}
+                          </span>
+                        )}
                       </div>
-                      <div className="text-[10.5px] font-mono text-[var(--text-muted)] truncate">
+                      <div
+                        className="text-[10.5px] font-mono text-[var(--text-muted)] truncate"
+                        title={app.path}
+                      >
                         {app.exe}
                       </div>
                     </div>
+
                     <div className="inline-flex rounded-[7px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] p-0.5 shrink-0">
-                      {(['proxy', 'direct', 'block'] as const).map((b) => (
-                        <button
-                          key={b}
-                          type="button"
-                          onClick={() => setAppRule(app.exe, b)}
-                          className={`h-[22px] px-2 rounded-[5px] text-[10px] uppercase tracking-[0.05em] transition-colors ${
-                            current === b
-                              ? 'bg-[var(--surface-glass-active)] text-[var(--text-primary)]'
-                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          {b}
-                        </button>
-                      ))}
+                      <button
+                        type="button"
+                        onClick={() => clearAppRule(app.exe)}
+                        className={`h-[24px] px-2 rounded-[5px] text-[10.5px] transition-colors whitespace-nowrap ${
+                          current === null
+                            ? 'bg-[var(--surface-glass-active)] text-[var(--text-primary)] font-medium'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {autoLabel}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAppRule(app.exe, middleTarget)}
+                        className={`h-[24px] px-2 rounded-[5px] text-[10.5px] transition-colors whitespace-nowrap ${
+                          current === middleTarget
+                            ? 'bg-[var(--surface-glass-active)] text-[var(--text-primary)] font-medium'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {middleLabel}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAppRule(app.exe, 'block')}
+                        className={`h-[24px] px-2 rounded-[5px] text-[10.5px] transition-colors whitespace-nowrap ${
+                          current === 'block'
+                            ? 'bg-[#C06C6C]/20 text-[#FCA5A5] font-medium'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {isRu ? 'Блок' : 'Block'}
+                      </button>
                     </div>
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {(saveError || saveOk) && (
+            <div className="mt-2 flex items-center justify-end shrink-0">
+              {saveError ? (
+                <span className="text-[11px] text-[#C06C6C] truncate" title={saveError}>
+                  {saveError}
+                </span>
+              ) : (
+                <span className="text-[11px] text-[#6E6E78]">{saveOk}</span>
+              )}
             </div>
           )}
         </div>
