@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { GripVertical, Search, Share2 } from 'lucide-react';
+import { GripVertical, Plus, Search, Share2, X } from 'lucide-react';
 import { useAether } from '../../state/AetherContext';
 import { useFeatures } from '../../state/FeaturesContext';
 import { useI18n } from '../../i18n';
@@ -14,6 +14,7 @@ import { HairlineToggle } from './SettingsTab';
 
 type RoutingSubView = 'editor' | 'flow' | 'rules' | 'apps';
 type SimpleBucket = 'direct' | 'proxy' | 'block';
+type RuleBadgeKind = 'app' | 'domain' | 'zone' | 'list' | 'ip' | 'keyword' | 'regex' | 'rule';
 
 const RU_BYPASS_LINES = [
   'suffix:ru',
@@ -119,24 +120,172 @@ function normalizeRuleLines(raw: string): string {
     .concat(raw.trim() ? '\n' : '');
 }
 
+function parseQuickRule(rawInput: string): string | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  const procMatch = /^(?:processname|process_name|process|exe)\s*:\s*(.+)$/i.exec(trimmed);
+  if (procMatch) return `processName:${procMatch[1].trim()}`;
+  const pathMatch = /^(?:processpath|process_path)\s*:\s*(.+)$/i.exec(trimmed);
+  if (pathMatch) return `processPath:${pathMatch[1].trim()}`;
+
+  const prefixMatch = /^(suffix|domain|keyword|regex|ruleset|ip|cidr|geoip|geosite)\s*:\s*(.+)$/i.exec(trimmed);
+  if (prefixMatch) {
+    const prefix = prefixMatch[1].toLowerCase();
+    const value = prefixMatch[2].trim();
+    if (!value) return null;
+    return `${prefix}:${value}`;
+  }
+
+  if (/\.exe$/i.test(trimmed)) {
+    return /[\\/]/.test(trimmed) ? `processPath:${trimmed}` : `processName:${trimmed}`;
+  }
+
+  if (
+    /^\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?$/.test(trimmed) ||
+    (/^[0-9a-fA-F:]+(?:\/\d{1,3})?$/.test(trimmed) && trimmed.includes(':'))
+  ) {
+    return trimmed;
+  }
+
+  let host = trimmed
+    .replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '')
+    .split(/[/?#]/)[0]
+    .replace(/:\d+$/, '')
+    .trim()
+    .toLowerCase();
+
+  if (!host) return null;
+  host = host.replace(/^www\./, '').replace(/^\.+/, '');
+  if (!host) return null;
+
+  return `suffix:${host}`;
+}
+
+function splitRuleLines(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+}
+
+function removeLineAt(raw: string, index: number): string {
+  const lines = splitRuleLines(raw);
+  lines.splice(index, 1);
+  return lines.length > 0 ? `${lines.join('\n')}\n` : '';
+}
+
+function stripNormalizedLine(raw: string, target: string): string {
+  const needle = target.trim().toLowerCase();
+  const kept = splitRuleLines(raw).filter((l) => {
+    const norm = normalizeRuleLines(l).trim().toLowerCase();
+    return l.toLowerCase() !== needle && norm !== needle;
+  });
+  return kept.length > 0 ? `${kept.join('\n')}\n` : '';
+}
+
+function describeRule(
+  rawLine: string,
+  isRu: boolean,
+): { badge: string; label: string; kind: RuleBadgeKind } {
+  const line = rawLine.trim();
+  const lower = line.toLowerCase();
+
+  const procMatch = /^(?:processname|process_name|process|exe)\s*:\s*(.+)$/i.exec(line);
+  if (procMatch) {
+    return { badge: isRu ? 'Приложение' : 'App', label: procMatch[1].trim(), kind: 'app' };
+  }
+  const pathMatch = /^(?:processpath|process_path)\s*:\s*(.+)$/i.exec(line);
+  if (pathMatch) {
+    return { badge: isRu ? 'Приложение' : 'App', label: pathMatch[1].trim(), kind: 'app' };
+  }
+  if (lower.startsWith('domain:')) {
+    return { badge: isRu ? 'Домен' : 'Domain', label: line.slice(7).trim(), kind: 'domain' };
+  }
+  if (lower.startsWith('suffix:')) {
+    const val = line.slice(7).trim();
+    const isTld = !val.includes('.');
+    return {
+      badge: isRu ? (isTld ? 'Зона' : 'Домен') : isTld ? 'Zone' : 'Domain',
+      label: isTld ? `.${val.replace(/^\./, '')}` : val,
+      kind: isTld ? 'zone' : 'domain',
+    };
+  }
+  if (lower.startsWith('ruleset:') || lower.startsWith('geosite:')) {
+    const val = line.slice(line.indexOf(':') + 1).trim();
+    return { badge: isRu ? 'Список' : 'List', label: val, kind: 'list' };
+  }
+  if (lower.startsWith('ip:') || lower.startsWith('cidr:') || lower.startsWith('geoip:')) {
+    const val = line.slice(line.indexOf(':') + 1).trim();
+    return { badge: isRu ? 'IP / сеть' : 'IP / CIDR', label: val, kind: 'ip' };
+  }
+  if (lower.startsWith('keyword:')) {
+    return { badge: isRu ? 'Слово' : 'Keyword', label: line.slice(8).trim(), kind: 'keyword' };
+  }
+  if (lower.startsWith('regex:')) {
+    return { badge: isRu ? 'Шаблон' : 'Regex', label: line.slice(6).trim(), kind: 'regex' };
+  }
+  if (
+    /^\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?$/.test(line) ||
+    (/^[0-9a-fA-F:]+(?:\/\d{1,3})?$/.test(line) && line.includes(':'))
+  ) {
+    return { badge: isRu ? 'IP / сеть' : 'IP / CIDR', label: line, kind: 'ip' };
+  }
+  if (/\.exe$/i.test(line)) {
+    return { badge: isRu ? 'Приложение' : 'App', label: line, kind: 'app' };
+  }
+  return { badge: isRu ? 'Правило' : 'Rule', label: line, kind: 'rule' };
+}
+
+const BADGE_STYLE: Record<RuleBadgeKind, string> = {
+  app: 'border-[#A78BFA]/25 bg-[#A78BFA]/10 text-[#C4B5FD]',
+  domain: 'border-[#60A5FA]/25 bg-[#60A5FA]/10 text-[#93C5FD]',
+  zone: 'border-[#4EA885]/25 bg-[#4EA885]/10 text-[#6EE7B7]',
+  list: 'border-[#C49B5F]/25 bg-[#C49B5F]/10 text-[#E5C07B]',
+  ip: 'border-[#7DD3FC]/25 bg-[#7DD3FC]/10 text-[#BAE6FD]',
+  keyword: 'border-[var(--border-hairline)] bg-[var(--surface-glass)] text-[var(--text-secondary)]',
+  regex: 'border-[var(--border-hairline)] bg-[var(--surface-glass)] text-[var(--text-secondary)]',
+  rule: 'border-[var(--border-hairline)] bg-[var(--surface-glass)] text-[var(--text-secondary)]',
+};
+
 const BUCKET_META: Record<
   SimpleBucket,
-  { label: string; placeholder: string; hint: string }
+  {
+    label: string;
+    labelRu: string;
+    shortLabel: string;
+    shortLabelRu: string;
+    placeholder: string;
+    hint: string;
+    hintRu: string;
+  }
 > = {
   direct: {
-    label: 'Direct (Bypass)',
+    label: 'Direct',
+    labelRu: 'Напрямую',
+    shortLabel: 'Direct',
+    shortLabelRu: 'Напрямую',
     placeholder: 'suffix:ru\nsuffix:рф\nprocessName:example.exe\nruleset:geoip-ru',
     hint: 'One entry per line: suffix:, domain:, keyword:, regex:, ruleset:, processName:, process:, or CIDR.',
+    hintRu: 'По одному правилу на строку: suffix:, domain:, keyword:, ruleset:, processName: или CIDR.',
   },
   proxy: {
-    label: 'Proxy (VPN)',
+    label: 'VPN',
+    labelRu: 'Через VPN',
+    shortLabel: 'VPN',
+    shortLabelRu: 'VPN',
     placeholder: 'suffix:youtube.com\nprocessName:discord.exe\nruleset:geosite-ru-blocked',
     hint: 'Forces matching domains, IPs, processName:app.exe, or rule-sets through the active VPN server.',
+    hintRu: 'Направляет сайты, IP, processName:app.exe и списки через активный VPN-сервер.',
   },
   block: {
     label: 'Block',
+    labelRu: 'Блок',
+    shortLabel: 'Block',
+    shortLabelRu: 'Блок',
     placeholder: 'ruleset:geosite-category-ads-all\nprocessName:example.exe',
     hint: 'Rejects matching ads, trackers, domains, or processName:app.exe cleanly.',
+    hintRu: 'Блокирует рекламу, трекеры, домены или processName:app.exe.',
   },
 };
 
@@ -160,6 +309,9 @@ export function RoutingTab() {
 
   const [subView, setSubView] = useState<RoutingSubView>('editor');
   const [bucket, setBucket] = useState<SimpleBucket>('direct');
+  const [textMode, setTextMode] = useState(false);
+  const [quickInput, setQuickInput] = useState('');
+  const [quickTarget, setQuickTarget] = useState<SimpleBucket>('direct');
   const [draftDirect, setDraftDirect] = useState('');
   const [draftProxy, setDraftProxy] = useState('');
   const [draftBlock, setDraftBlock] = useState('');
@@ -208,6 +360,46 @@ export function RoutingTab() {
     setDirty(true);
     setSaveError(null);
     setSaveOk(null);
+  };
+
+  const isRu = locale === 'ru';
+  const currentLines = useMemo(() => splitRuleLines(currentText), [currentText]);
+
+  const handleQuickAdd = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const parsed = parseQuickRule(quickInput);
+    if (!parsed) return;
+
+    const cleanDirect = stripNormalizedLine(draftDirect, parsed);
+    const cleanProxy = stripNormalizedLine(draftProxy, parsed);
+    const cleanBlock = stripNormalizedLine(draftBlock, parsed);
+
+    const nextDirect = quickTarget === 'direct' ? mergeLines(cleanDirect, [parsed]) : cleanDirect;
+    const nextProxy = quickTarget === 'proxy' ? mergeLines(cleanProxy, [parsed]) : cleanProxy;
+    const nextBlock = quickTarget === 'block' ? mergeLines(cleanBlock, [parsed]) : cleanBlock;
+
+    setDraftDirect(nextDirect);
+    setDraftProxy(nextProxy);
+    setDraftBlock(nextBlock);
+    setBucket(quickTarget);
+    setQuickInput('');
+    setDirty(true);
+    setSaveError(null);
+    const actionLabel = isRu ? BUCKET_META[quickTarget].shortLabelRu : BUCKET_META[quickTarget].shortLabel;
+    setSaveOk(
+      isRu
+        ? `Добавлено в «${actionLabel}». Нажмите «Сохранить».`
+        : `Added to ${actionLabel}. Click Save Rules.`,
+    );
+  };
+
+  const handleRemoveRuleAt = (index: number) => {
+    setCurrentText(removeLineAt(currentText, index));
+    setSaveOk(
+      isRu
+        ? 'Правило удалено. Нажмите «Сохранить».'
+        : 'Rule removed. Click Save Rules.',
+    );
   };
 
   const ruPresetActive =
@@ -602,10 +794,88 @@ export function RoutingTab() {
 
       {subView === 'editor' && (
         <div className="flex flex-col flex-1 min-h-0">
+          {/* Plain-language default mode line with 1-click toggle */}
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-[9px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] px-3 py-2 shrink-0">
+            <span className="text-[12px] text-[var(--text-secondary)] leading-snug">
+              {draftDefaultOut === -1
+                ? isRu
+                  ? 'По умолчанию: весь трафик идёт через VPN — ниже исключения'
+                  : 'Default: all traffic goes through VPN — exceptions below'
+                : isRu
+                  ? 'По умолчанию: весь трафик идёт напрямую — ниже исключения'
+                  : 'Default: all traffic goes direct — exceptions below'}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setDraftDefaultOut(draftDefaultOut === -1 ? -2 : -1);
+                setDirty(true);
+                setSaveOk(null);
+              }}
+              className="inline-flex items-center h-[24px] px-2.5 rounded-[6px] border border-[var(--border-rim)] bg-[var(--surface-glass-active)] text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-rim-bright)] transition-colors shrink-0"
+            >
+              {draftDefaultOut === -1
+                ? isRu
+                  ? 'Сменить на: напрямую'
+                  : 'Switch to Direct'
+                : isRu
+                  ? 'Сменить на: через VPN'
+                  : 'Switch to VPN'}
+            </button>
+          </div>
+
+          {/* Quick-Add Visual Rule Builder */}
+          <form
+            onSubmit={handleQuickAdd}
+            className="mb-3.5 flex flex-wrap items-center gap-2 rounded-[9px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] p-2 shrink-0"
+          >
+            <input
+              type="text"
+              value={quickInput}
+              onChange={(e) => setQuickInput(e.target.value)}
+              placeholder={
+                isRu
+                  ? 'Сайт, .ru, IP или приложение.exe'
+                  : 'Site, .ru, IP or app.exe'
+              }
+              aria-label={isRu ? 'Новое правило' : 'New routing rule'}
+              className="flex-1 min-w-[160px] h-[28px] px-2.5 rounded-[6px] border border-[var(--border-hairline)] bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-dim)] focus:border-[var(--border-rim-bright)] focus:outline-none focus-visible:shadow-none"
+            />
+
+            <div className="inline-flex rounded-[7px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] p-0.5 shrink-0">
+              {(['direct', 'proxy', 'block'] as const).map((action) => {
+                const active = quickTarget === action;
+                return (
+                  <button
+                    key={action}
+                    type="button"
+                    onClick={() => setQuickTarget(action)}
+                    className={`h-[24px] px-2.5 rounded-[5px] text-[11px] transition-colors ${
+                      active
+                        ? 'bg-[var(--surface-glass-active)] text-[var(--text-primary)] font-medium'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {isRu ? BUCKET_META[action].shortLabelRu : BUCKET_META[action].shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="submit"
+              disabled={!quickInput.trim() || !activeRoute}
+              className="inline-flex items-center gap-1 h-[28px] px-3 rounded-[6px] border border-[var(--border-rim)] bg-[var(--surface-glass-active)] text-[11.5px] font-medium text-[var(--text-primary)] hover:border-[var(--border-rim-bright)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
+            >
+              <Plus className="h-3 w-3" strokeWidth={1.8} />
+              <span>{isRu ? 'Добавить' : 'Add'}</span>
+            </button>
+          </form>
+
           {/* One-click Presets Row */}
-          <div className="flex items-center gap-2 flex-wrap mb-4 shrink-0">
+          <div className="flex items-center gap-2 flex-wrap mb-3.5 shrink-0">
             <span className="text-[10px] font-medium uppercase tracking-[0.09em] text-[#5E5E68] mr-1">
-              Presets
+              {isRu ? 'Пресеты' : 'Presets'}
             </span>
             <button
               type="button"
@@ -679,40 +949,6 @@ export function RoutingTab() {
             >
               {adsPresetActive ? 'Ads Block ✓' : '+ Ads Block'}
             </button>
-
-            {/* Default outbound switcher */}
-            <span className="ml-auto flex items-center gap-2 text-[11px] text-[#6E6E78]">
-              <span>Default:</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setDraftDefaultOut(-1);
-                  setDirty(true);
-                }}
-                className={`transition-colors ${
-                  draftDefaultOut === -1
-                    ? 'text-[#F4F4F6]'
-                    : 'text-[#6E6E78] hover:text-[#B8B8C4]'
-                }`}
-              >
-                Proxy
-              </button>
-              <span aria-hidden="true" className="text-[#4E4E58]">/</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setDraftDefaultOut(-2);
-                  setDirty(true);
-                }}
-                className={`transition-colors ${
-                  draftDefaultOut === -2
-                    ? 'text-[#F4F4F6]'
-                    : 'text-[#6E6E78] hover:text-[#B8B8C4]'
-                }`}
-              >
-                Direct
-              </button>
-            </span>
           </div>
 
           {/* Inline Route Tester: "Where will this site go?" */}
@@ -749,15 +985,14 @@ export function RoutingTab() {
             </p>
           )}
 
-          {/* Simple Bucket Switcher */}
+          {/* Simple Bucket Switcher + List/Text Mode Toggle */}
           <div className="flex items-center gap-5 mb-2 shrink-0">
             {(['direct', 'proxy', 'block'] as const).map((id) => {
               const isActive = bucket === id;
-              const lineCount = (
-                id === 'direct' ? draftDirect : id === 'proxy' ? draftProxy : draftBlock
-              )
-                .split(/\r?\n/)
-                .filter((l) => l.trim().length > 0).length;
+              const lineCount = splitRuleLines(
+                id === 'direct' ? draftDirect : id === 'proxy' ? draftProxy : draftBlock,
+              ).length;
+              const label = isRu ? BUCKET_META[id].labelRu : BUCKET_META[id].label;
               return (
                 <button
                   key={id}
@@ -765,36 +1000,90 @@ export function RoutingTab() {
                   onClick={() => setBucket(id)}
                   className={`pb-1 text-[11.5px] tabular-nums border-b transition-colors ${
                     isActive
-                      ? 'text-[#F4F4F6] border-white/[0.34]'
-                      : 'text-[#6E6E78] border-transparent hover:text-[#B8B8C4]'
+                      ? 'text-[var(--text-primary)] border-[var(--border-rim-bright)] font-medium'
+                      : 'text-[var(--text-muted)] border-transparent hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  {BUCKET_META[id].label}
-                  {lineCount > 0 && (
-                    <span className="ml-1.5 text-[10.5px] text-[#5E5E68]">
-                      {lineCount}
-                    </span>
-                  )}
+                  {label} ({lineCount})
                 </button>
               );
             })}
+
+            <button
+              type="button"
+              onClick={() => setTextMode((prev) => !prev)}
+              className="ml-auto pb-1 text-[11px] text-[var(--text-dim)] hover:text-[var(--text-primary)] transition-colors shrink-0"
+            >
+              {textMode
+                ? isRu
+                  ? 'Списком'
+                  : 'List View'
+                : isRu
+                  ? 'Режим текста'
+                  : 'Text Mode'}
+            </button>
           </div>
 
-          <p className="text-[11px] text-[#5E5E68] mb-2 leading-[1.35] shrink-0">
-            {BUCKET_META[bucket].hint}
-            {bucket === 'direct' && ruPresetActive
-              ? ' Note: .ru sites hosted abroad and blocked by ISP (e.g. myip.ru) need domain:<host> in Proxy.'
-              : ''}
-          </p>
-
-          <textarea
-            value={currentText}
-            onChange={(e) => setCurrentText(e.target.value)}
-            placeholder={BUCKET_META[bucket].placeholder}
-            aria-label={`${BUCKET_META[bucket].label} routing rules`}
-            spellCheck={false}
-            className="flex-1 min-h-[160px] w-full resize-none rounded-[8px] border border-white/[0.08] bg-[rgba(255,255,255,0.02)] px-3.5 py-2.5 font-mono text-[11.5px] leading-[1.6] text-[#DCDCE2] placeholder-[#4A4A54] selectable focus:border-white/[0.22] focus:outline-none focus-visible:shadow-none aether-scroll"
-          />
+          {textMode ? (
+            <>
+              <p className="text-[11px] text-[var(--text-muted)] mb-2 leading-[1.35] shrink-0">
+                {isRu ? BUCKET_META[bucket].hintRu : BUCKET_META[bucket].hint}
+                {bucket === 'direct' && ruPresetActive
+                  ? isRu
+                    ? ' Совет: зарубежные .ru-сайты, заблокированные провайдером (например myip.ru), добавьте в «Через VPN».'
+                    : ' Note: .ru sites hosted abroad and blocked by ISP (e.g. myip.ru) need domain:<host> in VPN.'
+                  : ''}
+              </p>
+              <textarea
+                value={currentText}
+                onChange={(e) => setCurrentText(e.target.value)}
+                placeholder={BUCKET_META[bucket].placeholder}
+                aria-label={`${isRu ? BUCKET_META[bucket].labelRu : BUCKET_META[bucket].label} routing rules`}
+                spellCheck={false}
+                className="flex-1 min-h-[160px] w-full resize-none rounded-[8px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] px-3.5 py-2.5 font-mono text-[11.5px] leading-[1.6] text-[var(--text-primary)] placeholder:text-[var(--text-dim)] selectable focus:border-[var(--border-rim-bright)] focus:outline-none focus-visible:shadow-none aether-scroll"
+              />
+            </>
+          ) : (
+            <div className="flex-1 min-h-[160px] w-full overflow-y-auto rounded-[8px] border border-[var(--border-hairline)] bg-[var(--surface-glass)] aether-scroll">
+              {currentLines.length === 0 ? (
+                <div className="flex h-full min-h-[140px] items-center justify-center px-4 text-center text-[12px] text-[var(--text-muted)]">
+                  {isRu
+                    ? 'В этом списке пока нет правил. Добавьте сайт, .ru, IP или приложение.exe выше.'
+                    : 'No rules here yet. Add a site, .ru, IP, or app.exe above.'}
+                </div>
+              ) : (
+                <div className="divide-y divide-[var(--border-hairline)]">
+                  {currentLines.map((line, idx) => {
+                    const info = describeRule(line, isRu);
+                    return (
+                      <div
+                        key={`${line}-${idx}`}
+                        title={line}
+                        className="group flex items-center gap-2.5 px-3 py-2 hover:bg-[var(--surface-glass-hover)] transition-colors"
+                      >
+                        <span
+                          className={`inline-flex items-center justify-center min-w-[74px] h-[20px] px-1.5 rounded-[5px] border text-[10px] font-medium tracking-[0.02em] shrink-0 ${BADGE_STYLE[info.kind]}`}
+                        >
+                          {info.badge}
+                        </span>
+                        <span className="flex-1 min-w-0 truncate text-[12.5px] text-[var(--text-primary)]">
+                          {info.label}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveRuleAt(idx)}
+                          aria-label={isRu ? `Удалить ${info.label}` : `Remove ${info.label}`}
+                          className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-[5px] text-[var(--text-dim)] hover:bg-[#C06C6C]/15 hover:text-[#C06C6C] transition-colors shrink-0"
+                        >
+                          <X className="h-3.5 w-3.5" strokeWidth={1.6} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="mt-3 flex items-center justify-between gap-4 shrink-0">
             <div className="flex items-center gap-5">

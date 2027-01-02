@@ -189,6 +189,8 @@ struct HeroModeOption {
     mode: i32,
     label: &'static str,
     subtitle: &'static str,
+    label_ru: &'static str,
+    subtitle_ru: &'static str,
     is_ribbon: bool,
 }
 
@@ -197,60 +199,80 @@ const HERO_MODES: [HeroModeOption; 10] = [
         mode: 0,
         label: "Liquid Glass",
         subtitle: "Clear blown borosilicate",
+        label_ru: "Жидкое стекло",
+        subtitle_ru: "Прозрачный боросиликат",
         is_ribbon: true,
     },
     HeroModeOption {
         mode: 1,
         label: "Chrome Silk",
         subtitle: "Liquid mercury mirror",
+        label_ru: "Хромовый шёлк",
+        subtitle_ru: "Зеркальная ртутная лента",
         is_ribbon: true,
     },
     HeroModeOption {
         mode: 2,
         label: "Prism Crystal",
         subtitle: "Spectral dispersion",
+        label_ru: "Призма-кристалл",
+        subtitle_ru: "Спектральная дисперсия",
         is_ribbon: true,
     },
     HeroModeOption {
         mode: 3,
         label: "Obsidian Knot",
         subtitle: "Floating 3D glass",
+        label_ru: "Обсидиановый узел",
+        subtitle_ru: "Объёмное 3D-стекло",
         is_ribbon: false,
     },
     HeroModeOption {
         mode: 4,
         label: "Orbital Rings",
         subtitle: "Concentric gyro",
+        label_ru: "Орбитальные кольца",
+        subtitle_ru: "Концентрический гироскоп",
         is_ribbon: false,
     },
     HeroModeOption {
         mode: 5,
         label: "Glass Horizon",
         subtitle: "Minimal curved wave",
+        label_ru: "Стеклянный горизонт",
+        subtitle_ru: "Плавная световая волна",
         is_ribbon: false,
     },
     HeroModeOption {
         mode: 6,
         label: "Liquid Lens",
         subtitle: "Biconvex optical",
+        label_ru: "Жидкая линза",
+        subtitle_ru: "Двояковыпуклая оптика",
         is_ribbon: false,
     },
     HeroModeOption {
         mode: 7,
         label: "Mobius Glass",
         subtitle: "Seamless half-twist",
+        label_ru: "Лента Мёбиуса",
+        subtitle_ru: "Непрерывный полуоборот",
         is_ribbon: false,
     },
     HeroModeOption {
         mode: 8,
         label: "Traffic Aurora",
         subtitle: "Reactive glass arcs",
+        label_ru: "Аврора трафика",
+        subtitle_ru: "Реактивные световые дуги",
         is_ribbon: false,
     },
     HeroModeOption {
         mode: -1,
         label: "Minimal Off",
         subtitle: "Pure canvas, 0% GPU",
+        label_ru: "Без визуала",
+        subtitle_ru: "Чистый фон, 0% GPU",
         is_ribbon: false,
     },
 ];
@@ -320,6 +342,7 @@ struct NativeThemeConfig {
     tint_strength: f32,
     brightness: f32,
     speed: f32,
+    ui_scale: f32,
     font_id: String,
     orb_style: String,
     row_density: String,
@@ -344,6 +367,7 @@ impl Default for NativeThemeConfig {
             tint_strength: 0.14,
             brightness: 1.0,
             speed: 1.0,
+            ui_scale: 1.0,
             font_id: "inter".to_string(),
             orb_style: "frosted".to_string(),
             row_density: "airy".to_string(),
@@ -398,6 +422,10 @@ impl NativeThemeConfig {
         self.tint_strength = self.tint_strength.clamp(0.0, 1.0);
         self.brightness = self.brightness.clamp(0.45, 1.5);
         self.speed = self.speed.clamp(0.2, 2.0);
+        if !self.ui_scale.is_finite() {
+            self.ui_scale = 1.0;
+        }
+        self.ui_scale = self.ui_scale.clamp(0.85, 1.5);
         if parse_hex_color(&self.tint_hex).is_none() {
             self.tint_hex = "#BFE6F2".to_string();
         }
@@ -517,10 +545,14 @@ pub struct AetherApp {
     route_sub_tab: usize, // 0=Simple, 1=Flow, 2=Connections
     route_check_query: String,
     route_default_proxy: bool,
+    route_quick_input: String,
+    route_quick_bucket: usize, // 0=Direct, 1=Proxy, 2=Block
+    route_raw_mode: bool,
     route_edit_buf: String,
     route_edit_loaded: (i64, usize),
     route_edit_src: String,
     route_dirty: bool,
+    last_applied_ui_scale: f32,
     running_apps: Vec<(String, String)>,
     apps_loaded: bool,
     app_buckets: HashMap<String, usize>,
@@ -605,6 +637,8 @@ impl AetherApp {
         setup_windows_fonts(&cc.egui_ctx);
 
         let theme = NativeThemeConfig::load();
+        let initial_scale = theme.ui_scale.clamp(0.85, 1.5);
+        cc.egui_ctx.set_zoom_factor(initial_scale);
         apply_egui_visuals(&cc.egui_ctx, theme.palette());
 
         let engine = AetherEngine::with_edition("native");
@@ -656,10 +690,14 @@ impl AetherApp {
             route_sub_tab: 0,
             route_check_query: String::new(),
             route_default_proxy: true,
+            route_quick_input: String::new(),
+            route_quick_bucket: 0,
+            route_raw_mode: false,
             route_edit_buf: String::new(),
             route_edit_loaded: (-1, 99),
             route_edit_src: String::new(),
             route_dirty: false,
+            last_applied_ui_scale: initial_scale,
             running_apps: Vec::new(),
             apps_loaded: false,
             app_buckets: HashMap::new(),
@@ -2911,10 +2949,98 @@ impl AetherApp {
             return;
         }
 
-        // Exact 2-row PRESETS layout matching reference screenshot (Default: Proxy / Direct NEVER wraps!)
-        ui.horizontal(|ui| {
+        let is_ru = self.theme.locale == "ru";
+        let current: Option<&SimpleRoute> = self
+            .selected_route_id
+            .and_then(|id| snap.routes.iter().find(|r| r.id == id))
+            .or_else(|| snap.routes.iter().find(|r| r.active))
+            .or_else(|| snap.routes.first());
+
+        let (direct_txt, proxy_txt, block_txt) = if let Some(rt) = current {
+            (rt.direct.as_str(), rt.proxy.as_str(), rt.block.as_str())
+        } else {
+            ("", "", "")
+        };
+        let count_lines = |s: &str| s.lines().map(str::trim).filter(|l| !l.is_empty()).count();
+        let direct_count = count_lines(direct_txt);
+        let proxy_count = count_lines(proxy_txt);
+        let block_count = count_lines(block_txt);
+
+        // Clear mode banner with 1-click default route toggle
+        let mode_dot_col = if self.route_default_proxy {
+            Color32::from_rgb(0x7D, 0xD3, 0xFC)
+        } else {
+            pal.status_low
+        };
+        let mode_banner_text = match (is_ru, self.route_default_proxy) {
+            (true, true) => "По умолчанию: весь трафик идёт через VPN — ниже исключения",
+            (true, false) => "По умолчанию: весь трафик идёт напрямую — ниже исключения",
+            (false, true) => "Default: all traffic goes through VPN — exceptions below",
+            (false, false) => "Default: all traffic goes direct — exceptions below",
+        };
+        let mut next_default_proxy = None;
+        egui::Frame::new()
+            .fill(pal.surface_glass)
+            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                    ui.painter().circle_filled(dr.center(), 3.2, mode_dot_col);
+                    ui.label(
+                        egui::RichText::new(mode_banner_text)
+                            .size(11.0)
+                            .color(pal.text_secondary),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let direct_lbl = if is_ru { "Напрямую" } else { "Direct" };
+                        let vpn_lbl = if is_ru { "Через VPN" } else { "Through VPN" };
+                        if chip_button(ui, &pal, direct_lbl, !self.route_default_proxy).clicked()
+                            && self.route_default_proxy
+                        {
+                            next_default_proxy = Some(false);
+                        }
+                        ui.add_space(4.0);
+                        if chip_button(ui, &pal, vpn_lbl, self.route_default_proxy).clicked()
+                            && !self.route_default_proxy
+                        {
+                            next_default_proxy = Some(true);
+                        }
+                    });
+                });
+            });
+        if let Some(use_proxy) = next_default_proxy {
+            self.route_default_proxy = use_proxy;
+            if let Some(rt) = current {
+                let def_out = if use_proxy { -1 } else { -2 };
+                self.engine.update_route_simple(
+                    rt.id,
+                    rt.direct.clone(),
+                    rt.proxy.clone(),
+                    rt.block.clone(),
+                    def_out,
+                );
+            }
+            self.push_local_notice(if is_ru {
+                if use_proxy {
+                    "По умолчанию: весь трафик через VPN"
+                } else {
+                    "По умолчанию: весь трафик напрямую"
+                }
+            } else if use_proxy {
+                "Default: VPN"
+            } else {
+                "Default: Direct"
+            });
+        }
+
+        ui.add_space(8.0);
+
+        // Quick preset chips
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-            ui.label(egui::RichText::new("PRESETS").size(9.5).color(pal.text_dim));
+            ui.label(egui::RichText::new(if is_ru { "ПРЕСЕТЫ" } else { "PRESETS" }).size(9.5).color(pal.text_dim));
             if chip_button(ui, &pal, "+ RU без VPN", false).clicked() {
                 self.engine.apply_ru_bypass();
                 self.push_local_notice("RU без VPN applied");
@@ -2931,70 +3057,164 @@ impl AetherApp {
             if chip_button(ui, &pal, "+ LAN Direct", false).clicked() {
                 self.push_local_notice("LAN Direct preset selected");
             }
-        });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
             if chip_button(ui, &pal, "+ Ads Block", false).clicked() {
                 self.push_local_notice("Ads Block preset selected");
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if text_action(ui, &pal, "Direct", true, !self.route_default_proxy).clicked() {
-                    self.route_default_proxy = false;
-                }
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new("/").size(10.0).color(pal.text_dim));
-                ui.add_space(4.0);
-                if text_action(ui, &pal, "Proxy", true, self.route_default_proxy).clicked() {
-                    self.route_default_proxy = true;
-                }
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new("Default:").size(10.5).color(pal.text_muted));
-            });
         });
 
         ui.add_space(10.0);
 
-        // Route checker input with clean vector magnifier icon
-        let current: Option<&SimpleRoute> = self
-            .selected_route_id
-            .and_then(|id| snap.routes.iter().find(|r| r.id == id))
-            .or_else(|| snap.routes.iter().find(|r| r.active))
-            .or_else(|| snap.routes.first());
-
-        let (direct_txt, proxy_txt, block_txt) = if let Some(rt) = current {
-            (rt.direct.as_str(), rt.proxy.as_str(), rt.block.as_str())
+        // Quick-Add Builder row: [input] [Напрямую | VPN | Блок] [+ Добавить]
+        let mut quick_submit = false;
+        let q_labels: [&str; 3] = if is_ru {
+            ["Напрямую", "VPN", "Блок"]
         } else {
-            ("", "", "")
+            ["Direct", "VPN", "Block"]
         };
-
+        let add_btn_lbl = if is_ru { "+ Добавить" } else { "+ Add" };
         ui.horizontal(|ui| {
-            let (ir, _) = ui.allocate_exact_size(Vec2::new(16.0, 28.0), Sense::hover());
+            let selector_w = 174.0;
+            let add_w = 88.0;
+            let input_w = (ui.available_width() - selector_w - add_w - 16.0).max(140.0);
+            let resp = ui.add_sized(
+                Vec2::new(input_w, 28.0),
+                egui::TextEdit::singleline(&mut self.route_quick_input)
+                    .hint_text(if is_ru {
+                        "Сайт, .ru, IP или app.exe"
+                    } else {
+                        "Domain, .ru, IP, or app.exe"
+                    })
+                    .font(FontId::new(11.0, FontFamily::Proportional))
+                    .vertical_align(Align::Center)
+                    .margin(egui::Margin::symmetric(8, 0)),
+            );
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                quick_submit = true;
+            }
+            ui.add_space(6.0);
+            let (seg_rect, _) = ui.allocate_exact_size(Vec2::new(selector_w, 28.0), Sense::hover());
+            ui.painter().rect(
+                seg_rect,
+                CornerRadius::same(7),
+                pal.surface_glass,
+                Stroke::new(1.0_f32, pal.border_hairline),
+                StrokeKind::Inside,
+            );
+            let sw = seg_rect.width() / 3.0;
+            let b_cols = [pal.status_low, Color32::from_rgb(0x7D, 0xD3, 0xFC), pal.status_high];
+            for (bi, blbl) in q_labels.iter().enumerate() {
+                let br = Rect::from_min_max(
+                    Pos2::new(seg_rect.left() + bi as f32 * sw, seg_rect.top()),
+                    Pos2::new(seg_rect.left() + (bi + 1) as f32 * sw, seg_rect.bottom()),
+                );
+                let bresp = ui.interact(br, Id::new(("route_quick_seg", bi)), Sense::click());
+                if bresp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let active = self.route_quick_bucket == bi;
+                if active {
+                    ui.painter().rect_filled(br.shrink(2.0), CornerRadius::same(5), pal.surface_active);
+                }
+                ui.painter().text(
+                    br.center(),
+                    Align2::CENTER_CENTER,
+                    *blbl,
+                    FontId::new(10.0, FontFamily::Proportional),
+                    if active { b_cols[bi] } else { pal.text_muted },
+                );
+                if bresp.clicked() {
+                    self.route_quick_bucket = bi;
+                }
+            }
+            ui.add_space(6.0);
+            if ui
+                .add_sized(
+                    Vec2::new(add_w, 28.0),
+                    egui::Button::new(
+                        egui::RichText::new(add_btn_lbl)
+                            .size(11.0)
+                            .color(pal.text_primary),
+                    )
+                    .fill(pal.surface_active)
+                    .stroke(Stroke::new(1.0_f32, pal.border_rim_bright))
+                    .corner_radius(CornerRadius::same(7)),
+                )
+                .clicked()
+            {
+                quick_submit = true;
+            }
+        });
+        if quick_submit {
+            let raw_input = self.route_quick_input.trim().to_string();
+            if let Some(token) = smart_rule_token(&raw_input) {
+                let q_bucket = self.route_quick_bucket;
+                let flow_bucket = match q_bucket {
+                    0 => 1, // Direct
+                    1 => 0, // Proxy (VPN)
+                    _ => 2, // Block
+                };
+                self.apply_rule_to_active_route(snap, &token, flow_bucket);
+                self.route_quick_input.clear();
+                self.route_bucket = q_bucket;
+                self.route_dirty = false;
+                let (kind, clean) = describe_rule_token(&token, is_ru);
+                let target_name = match (is_ru, q_bucket) {
+                    (true, 0) => "Напрямую",
+                    (true, 1) => "Через VPN",
+                    (true, _) => "Блок",
+                    (false, 0) => "Direct",
+                    (false, 1) => "VPN",
+                    (false, _) => "Block",
+                };
+                self.push_local_notice(if is_ru {
+                    format!("Добавлено ({kind}) → {target_name}: {clean}")
+                } else {
+                    format!("Added ({kind}) → {target_name}: {clean}")
+                });
+            } else {
+                self.push_local_notice(if is_ru {
+                    "Введите сайт, .ru, IP или имя .exe"
+                } else {
+                    "Enter a domain, .ru, IP, or .exe name"
+                });
+            }
+        }
+
+        ui.add_space(6.0);
+
+        // Route checker input with clean vector magnifier icon
+        ui.horizontal(|ui| {
+            let (ir, _) = ui.allocate_exact_size(Vec2::new(16.0, 26.0), Sense::hover());
             let mc = Pos2::new(ir.center().x - 1.0, ir.center().y - 1.0);
             ui.painter().circle_stroke(mc, 4.5, Stroke::new(1.1_f32, pal.text_dim));
             ui.painter().line_segment([Pos2::new(mc.x + 3.3, mc.y + 3.3), Pos2::new(mc.x + 6.0, mc.y + 6.0)], Stroke::new(1.1_f32, pal.text_dim));
-            let input_w = (ui.available_width() - if self.route_check_query.trim().is_empty() { 0.0 } else { 88.0 }).max(160.0);
+            let input_w = (ui.available_width() - if self.route_check_query.trim().is_empty() { 0.0 } else { 104.0 }).max(160.0);
             ui.add_sized(
-                Vec2::new(input_w, 28.0),
+                Vec2::new(input_w, 26.0),
                 egui::TextEdit::singleline(&mut self.route_check_query)
-                    .hint_text("Проверить маршрут: myip.ru, youtube.com, 192.168.1.1")
+                    .hint_text(if is_ru {
+                        "Проверить маршрут: myip.ru, youtube.com, 192.168.1.1"
+                    } else {
+                        "Check route: myip.ru, youtube.com, 192.168.1.1"
+                    })
                     .font(FontId::new(11.0, FontFamily::Proportional)),
             );
             let q = self.route_check_query.trim().to_ascii_lowercase();
             if !q.is_empty() {
                 let (verdict, vcol) = if block_txt.to_ascii_lowercase().contains(&q) {
-                    ("BLOCK", pal.status_high)
+                    (if is_ru { "БЛОК" } else { "BLOCK" }, pal.status_high)
                 } else if proxy_txt.to_ascii_lowercase().contains(&q) {
-                    ("PROXY", Color32::from_rgb(0x7D, 0xD3, 0xFC))
+                    (if is_ru { "ЧЕРЕЗ VPN" } else { "PROXY" }, Color32::from_rgb(0x7D, 0xD3, 0xFC))
                 } else if direct_txt.to_ascii_lowercase().contains(&q)
                     || q.ends_with(".ru")
                     || q.ends_with(".рф")
                     || q.starts_with("192.168.")
                 {
-                    ("DIRECT", pal.status_low)
+                    (if is_ru { "НАПРЯМУЮ" } else { "DIRECT" }, pal.status_low)
                 } else if self.route_default_proxy {
-                    ("PROXY", Color32::from_rgb(0x7D, 0xD3, 0xFC))
+                    (if is_ru { "ЧЕРЕЗ VPN" } else { "PROXY" }, Color32::from_rgb(0x7D, 0xD3, 0xFC))
                 } else {
-                    ("DIRECT", pal.status_low)
+                    (if is_ru { "НАПРЯМУЮ" } else { "DIRECT" }, pal.status_low)
                 };
                 ui.label(egui::RichText::new(format!("→ {verdict}")).font(FontId::monospace(10.5)).color(vcol));
             }
@@ -3002,23 +3222,40 @@ impl AetherApp {
 
         ui.add_space(10.0);
 
-        // Sliding underline bucket tabs (Direct / Proxy / Block)
+        // Sliding underline bucket tabs with rule counts + Raw/List toggle
         let mut target_bx = ui.min_rect().left();
         let mut target_bw = 90.0;
-        let mut b_bottom_y = ui.cursor().top() + 22.0;
+        let mut b_bottom_y = ui.cursor().top() + 24.0;
+        let bucket_labels = [
+            if is_ru {
+                format!("Напрямую ({direct_count})")
+            } else {
+                format!("Direct ({direct_count})")
+            },
+            if is_ru {
+                format!("Через VPN ({proxy_count})")
+            } else {
+                format!("VPN ({proxy_count})")
+            },
+            if is_ru {
+                format!("Блок ({block_count})")
+            } else {
+                format!("Block ({block_count})")
+            },
+        ];
         ui.horizontal(|ui| {
-            for (idx, lbl) in ["Direct (Bypass)", "Proxy (VPN)", "Block"].iter().enumerate() {
+            for (idx, lbl) in bucket_labels.iter().enumerate() {
                 let active = self.route_bucket == idx;
                 let font = FontId::new(11.5, FontFamily::Proportional);
-                let galley = ui.painter().layout_no_wrap((*lbl).to_string(), font.clone(), pal.text_primary);
-                let (r, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x + 2.0, 22.0), Sense::click());
+                let galley = ui.painter().layout_no_wrap(lbl.clone(), font.clone(), pal.text_primary);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x + 2.0, 24.0), Sense::click());
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 ui.painter().text(
                     Pos2::new(r.left(), r.center().y),
                     Align2::LEFT_CENTER,
-                    *lbl,
+                    lbl,
                     font,
                     if active { pal.text_primary } else if resp.hovered() { pal.text_secondary } else { pal.text_muted },
                 );
@@ -3032,6 +3269,18 @@ impl AetherApp {
                 }
                 ui.add_space(14.0);
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mode_lbl = if self.route_raw_mode {
+                    if is_ru { "Списком" } else { "List View" }
+                } else if is_ru {
+                    "Режим текста"
+                } else {
+                    "Raw Text"
+                };
+                if text_action(ui, &pal, mode_lbl, true, false).clicked() {
+                    self.route_raw_mode = !self.route_raw_mode;
+                }
+            });
         });
         if !self.bucket_init {
             self.bucket_ind_x = target_bx;
@@ -3043,20 +3292,184 @@ impl AetherApp {
         }
         ui.painter().line_segment(
             [Pos2::new(self.bucket_ind_x, b_bottom_y), Pos2::new(self.bucket_ind_x + self.bucket_ind_w, b_bottom_y)],
-            Stroke::new(1.0_f32, accent),
+            Stroke::new(1.5_f32, accent),
         );
 
-        ui.add_space(6.0);
+        ui.add_space(8.0);
+
+        let active_text = match self.route_bucket {
+            1 => proxy_txt,
+            2 => block_txt,
+            _ => direct_txt,
+        };
+
+        if !self.route_raw_mode {
+            // Default Visual List Mode
+            let entries: Vec<(usize, String)> = active_text
+                .lines()
+                .enumerate()
+                .filter_map(|(idx, line)| {
+                    let t = line.trim();
+                    if t.is_empty() {
+                        None
+                    } else {
+                        Some((idx, t.to_string()))
+                    }
+                })
+                .collect();
+
+            let mut delete_idx: Option<(usize, String)> = None;
+            if entries.is_empty() {
+                ui.add_space(34.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new(if is_ru {
+                            "Пока нет правил — добавьте сайт, .ru или приложение выше."
+                        } else {
+                            "No rules yet — add a site, .ru, IP, or app above."
+                        })
+                        .size(11.5)
+                        .color(pal.text_muted),
+                    );
+                });
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt("routing_rules_list")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let avail_w = (ui.available_width() - 4.0).max(220.0);
+                        let bucket_accent = match self.route_bucket {
+                            1 => Color32::from_rgb(0x7D, 0xD3, 0xFC),
+                            2 => pal.status_high,
+                            _ => pal.status_low,
+                        };
+                        for (orig_idx, raw_rule) in &entries {
+                            let (badge, display_val) = describe_rule_token(raw_rule, is_ru);
+                            let (row, r_hover) = ui.allocate_exact_size(Vec2::new(avail_w, 34.0), Sense::hover());
+                            let p = ui.painter();
+                            if r_hover.hovered() {
+                                p.rect_filled(row, CornerRadius::same(6), pal.surface_hover);
+                            }
+                            p.line_segment(
+                                [Pos2::new(row.left(), row.bottom() - 0.5), Pos2::new(row.right(), row.bottom() - 0.5)],
+                                Stroke::new(0.5_f32, pal.border_hairline),
+                            );
+
+                            // Friendly type pill badge
+                            let badge_font = FontId::new(9.8, FontFamily::Proportional);
+                            let badge_gal = p.layout_no_wrap(badge.to_string(), badge_font.clone(), bucket_accent);
+                            let pill_w = (badge_gal.size().x + 14.0).max(52.0);
+                            let pill = Rect::from_min_size(
+                                Pos2::new(row.left() + 6.0, row.center().y - 10.0),
+                                Vec2::new(pill_w, 20.0),
+                            );
+                            p.rect(
+                                pill,
+                                CornerRadius::same(5),
+                                with_alpha(bucket_accent, if pal.is_light { 24 } else { 20 }),
+                                Stroke::new(1.0_f32, with_alpha(bucket_accent, if pal.is_light { 90 } else { 70 })),
+                                StrokeKind::Inside,
+                            );
+                            p.text(pill.center(), Align2::CENTER_CENTER, badge, badge_font, bucket_accent);
+
+                            // Clean readable value
+                            let val_clip = Rect::from_min_max(
+                                Pos2::new(pill.right() + 10.0, row.top()),
+                                Pos2::new(row.right() - 34.0, row.bottom()),
+                            );
+                            p.with_clip_rect(val_clip).text(
+                                Pos2::new(pill.right() + 10.0, row.center().y),
+                                Align2::LEFT_CENTER,
+                                &display_val,
+                                FontId::monospace(11.0),
+                                pal.text_primary,
+                            );
+
+                            // One-click delete × button
+                            let del_rect = Rect::from_center_size(
+                                Pos2::new(row.right() - 16.0, row.center().y),
+                                Vec2::splat(22.0),
+                            );
+                            let del_resp = ui.interact(
+                                del_rect,
+                                Id::new(("route_rule_del", self.route_bucket, *orig_idx)),
+                                Sense::click(),
+                            );
+                            if del_resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                p.rect_filled(del_rect, CornerRadius::same(5), pal.surface_active);
+                            }
+                            p.text(
+                                del_rect.center(),
+                                Align2::CENTER_CENTER,
+                                "×",
+                                FontId::new(14.0, FontFamily::Proportional),
+                                if del_resp.hovered() { pal.status_high } else { pal.text_muted },
+                            );
+                            if del_resp.clicked() {
+                                delete_idx = Some((*orig_idx, display_val));
+                            }
+                        }
+                    });
+            }
+
+            if let Some((rm_idx, label)) = delete_idx {
+                if let Some(rt) = current {
+                    let updated = active_text
+                        .lines()
+                        .enumerate()
+                        .filter_map(|(i, l)| {
+                            let t = l.trim();
+                            if i == rm_idx || t.is_empty() {
+                                None
+                            } else {
+                                Some(t)
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let (mut d, mut p, mut b) = (rt.direct.clone(), rt.proxy.clone(), rt.block.clone());
+                    match self.route_bucket {
+                        1 => p = updated,
+                        2 => b = updated,
+                        _ => d = updated,
+                    }
+                    let def_out = if self.route_default_proxy { -1 } else { -2 };
+                    self.engine.update_route_simple(rt.id, d, p, b, def_out);
+                    self.route_dirty = false;
+                    self.push_local_notice(if is_ru {
+                        format!("Удалено: {label}")
+                    } else {
+                        format!("Removed: {label}")
+                    });
+                }
+            }
+            return;
+        }
+
+        // Raw Text Mode for power users
         let hint = match self.route_bucket {
-            1 => "Forces matching domains, IPs, processName:app.exe, or rule-sets through VPN.",
-            2 => "Rejects matching ads, trackers, domains, or processName:app.exe cleanly.",
-            _ => "One per line: suffix:, domain:, processName:example.exe, process:, ruleset:, CIDR.",
+            1 => if is_ru {
+                "По одному на строку: suffix:, domain:, processName:app.exe, ruleset:, CIDR."
+            } else {
+                "Forces matching domains, IPs, processName:app.exe, or rule-sets through VPN."
+            },
+            2 => if is_ru {
+                "Блокирует рекламу, трекеры, домены и processName:app.exe."
+            } else {
+                "Rejects matching ads, trackers, domains, or processName:app.exe cleanly."
+            },
+            _ => if is_ru {
+                "По одному на строку: suffix:, domain:, processName:example.exe, ruleset:, CIDR."
+            } else {
+                "One per line: suffix:, domain:, processName:example.exe, process:, ruleset:, CIDR."
+            },
         };
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(hint).size(10.0).color(pal.text_muted));
             if self.route_dirty {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if chip_button(ui, &pal, "Сохранить", true).clicked() {
+                    if chip_button(ui, &pal, if is_ru { "Сохранить" } else { "Save" }, true).clicked() {
                         if let Some(rt) = current {
                             let (mut d, mut p, mut b) = (rt.direct.clone(), rt.proxy.clone(), rt.block.clone());
                             match self.route_bucket {
@@ -3075,11 +3488,6 @@ impl AetherApp {
         });
         ui.add_space(6.0);
 
-        let active_text = match self.route_bucket {
-            1 => proxy_txt,
-            2 => block_txt,
-            _ => direct_txt,
-        };
         let rt_id = current.map(|r| r.id).unwrap_or(-1);
         let load_key = (rt_id, self.route_bucket);
         if self.route_edit_loaded != load_key || (!self.route_dirty && self.route_edit_src != active_text) {
@@ -3389,6 +3797,7 @@ impl AetherApp {
     ) {
         let mut changed = false;
         let accent = self.theme.accent_color(&pal);
+        let is_ru = self.theme.locale == "ru";
 
     egui::ScrollArea::vertical()
         .id_salt("appearance_scroll")
@@ -3533,8 +3942,8 @@ impl AetherApp {
                 ui.add_space(16.0);
 
                 // 3. HERO VISUAL split into Ribbons (3-col) & Alternatives (4-col) matching AppearanceTab.tsx!
-                section_label(ui, &pal, "Hero Visual");
-                ui.label(egui::RichText::new("Ribbons").size(10.0).color(pal.text_dim));
+                section_label(ui, &pal, if is_ru { "Визуал" } else { "Hero Visual" });
+                ui.label(egui::RichText::new(if is_ru { "Ленты" } else { "Ribbons" }).size(10.0).color(pal.text_dim));
                 ui.add_space(4.0);
                 let r_gap = 6.0;
                 let rib_w = ((avail_w - r_gap * 2.0) / 3.0).max(120.0);
@@ -3556,8 +3965,10 @@ impl AetherApp {
                         );
                         let clip = r.shrink2(Vec2::new(10.0, 2.0));
                         let cp = painter.with_clip_rect(clip);
-                        cp.text(Pos2::new(r.left() + 10.0, r.top() + 15.0), Align2::LEFT_CENTER, opt.label, FontId::new(11.5, FontFamily::Proportional), if active { pal.text_primary } else { pal.text_secondary });
-                        cp.text(Pos2::new(r.left() + 10.0, r.top() + 30.0), Align2::LEFT_CENTER, opt.subtitle, FontId::new(9.8, FontFamily::Proportional), pal.text_muted);
+                        let opt_label = if is_ru { opt.label_ru } else { opt.label };
+                        let opt_sub = if is_ru { opt.subtitle_ru } else { opt.subtitle };
+                        cp.text(Pos2::new(r.left() + 10.0, r.top() + 15.0), Align2::LEFT_CENTER, opt_label, FontId::new(11.5, FontFamily::Proportional), if active { pal.text_primary } else { pal.text_secondary });
+                        cp.text(Pos2::new(r.left() + 10.0, r.top() + 30.0), Align2::LEFT_CENTER, opt_sub, FontId::new(9.8, FontFamily::Proportional), pal.text_muted);
                         if resp.clicked() && self.theme.hero_mode != opt.mode {
                             self.theme.hero_mode = opt.mode;
                             changed = true;
@@ -3566,7 +3977,7 @@ impl AetherApp {
                 });
 
                 ui.add_space(10.0);
-                ui.label(egui::RichText::new("Alternatives").size(10.0).color(pal.text_dim));
+                ui.label(egui::RichText::new(if is_ru { "Другие формы" } else { "Alternatives" }).size(10.0).color(pal.text_dim));
                 ui.add_space(4.0);
                 let alt_w = ((avail_w - r_gap * 3.0) / 4.0).max(96.0);
                 egui::Grid::new("hero_alt_grid")
@@ -3589,8 +4000,10 @@ impl AetherApp {
                             );
                             let clip = r.shrink2(Vec2::new(10.0, 2.0));
                             let cp = painter.with_clip_rect(clip);
-                            cp.text(Pos2::new(r.left() + 10.0, r.top() + 15.0), Align2::LEFT_CENTER, opt.label, FontId::new(11.5, FontFamily::Proportional), if active { pal.text_primary } else { pal.text_secondary });
-                            cp.text(Pos2::new(r.left() + 10.0, r.top() + 30.0), Align2::LEFT_CENTER, opt.subtitle, FontId::new(9.8, FontFamily::Proportional), pal.text_muted);
+                            let opt_label = if is_ru { opt.label_ru } else { opt.label };
+                            let opt_sub = if is_ru { opt.subtitle_ru } else { opt.subtitle };
+                            cp.text(Pos2::new(r.left() + 10.0, r.top() + 15.0), Align2::LEFT_CENTER, opt_label, FontId::new(11.5, FontFamily::Proportional), if active { pal.text_primary } else { pal.text_secondary });
+                            cp.text(Pos2::new(r.left() + 10.0, r.top() + 30.0), Align2::LEFT_CENTER, opt_sub, FontId::new(9.8, FontFamily::Proportional), pal.text_muted);
                             if resp.clicked() && self.theme.hero_mode != opt.mode {
                                 self.theme.hero_mode = opt.mode;
                                 changed = true;
@@ -3680,6 +4093,24 @@ impl AetherApp {
                         }
                     }
                 });
+
+                ui.add_space(16.0);
+
+                // 5b. Масштаб интерфейса (UI Scale)
+                section_label(ui, &pal, if is_ru { "Масштаб интерфейса" } else { "UI Scale" });
+                changed |= draw_ui_scale_chips(ui, &pal, &mut self.theme.ui_scale);
+                ui.add_space(6.0);
+                let scale_readout = format!("{:.0}%", self.theme.ui_scale * 100.0);
+                changed |= labeled_slider_stepped(
+                    ui,
+                    &pal,
+                    if is_ru { "Масштаб" } else { "Zoom" },
+                    "appearance_ui_scale",
+                    &mut self.theme.ui_scale,
+                    0.85..=1.5,
+                    0.05,
+                    scale_readout,
+                );
 
                 ui.add_space(16.0);
 
@@ -3982,6 +4413,55 @@ impl AetherApp {
                                 });
                             });
                     },
+                );
+
+                // 7b. Масштаб интерфейса (compact row with chips + hairline slider)
+                let is_ru_s = self.theme.locale == "ru";
+                let (sr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 80.0), Sense::hover());
+                let sp = ui.painter();
+                sp.line_segment(
+                    [Pos2::new(sr.left(), sr.bottom() - 0.5), Pos2::new(sr.right(), sr.bottom() - 0.5)],
+                    Stroke::new(0.5_f32, pal.border_hairline),
+                );
+                sp.text(
+                    Pos2::new(sr.left() + 2.0, sr.top() + 20.0),
+                    Align2::LEFT_CENTER,
+                    if is_ru_s { "Масштаб интерфейса" } else { "UI Scale" },
+                    FontId::new(12.5, FontFamily::Proportional),
+                    pal.text_primary,
+                );
+                sp.text(
+                    Pos2::new(sr.left() + 2.0, sr.top() + 36.0),
+                    Align2::LEFT_CENTER,
+                    if is_ru_s { "Ctrl+± · Ctrl+0 сброс" } else { "Ctrl+± · Ctrl+0 reset" },
+                    FontId::new(10.5, FontFamily::Proportional),
+                    pal.text_muted,
+                );
+                let chips_rect = Rect::from_min_max(
+                    Pos2::new(sr.center().x - 36.0, sr.top() + 8.0),
+                    Pos2::new(sr.right() - 2.0, sr.top() + 38.0),
+                );
+                let mut cui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(chips_rect)
+                        .layout(Layout::right_to_left(Align::Center)),
+                );
+                save_cfg |= draw_ui_scale_chips_rtl(&mut cui, &pal, &mut self.theme.ui_scale);
+                let slider_rect = Rect::from_min_max(
+                    Pos2::new(sr.left() + 2.0, sr.top() + 48.0),
+                    Pos2::new(sr.right() - 2.0, sr.top() + 74.0),
+                );
+                let mut slui = ui.new_child(egui::UiBuilder::new().max_rect(slider_rect));
+                let s_readout = format!("{:.0}%", self.theme.ui_scale * 100.0);
+                save_cfg |= labeled_slider_stepped(
+                    &mut slui,
+                    &pal,
+                    if is_ru_s { "Ползунок" } else { "Zoom" },
+                    "settings_ui_scale",
+                    &mut self.theme.ui_scale,
+                    0.85..=1.5,
+                    0.05,
+                    s_readout,
                 );
 
                 // 8. Auto-Failover (backed by core-prefs.json & live health monitor)
@@ -4387,6 +4867,42 @@ impl eframe::App for AetherApp {
             } else {
                 self.shutdown_once();
             }
+        }
+
+        // Keyboard zoom shortcuts: Ctrl+= / Ctrl++ (+10%), Ctrl+- (-10%), Ctrl+0 (100%)
+        let scale_action: Option<f32> = ctx.input(|i| {
+            let ctrl = i.modifiers.ctrl || i.modifiers.command;
+            if !ctrl || i.modifiers.alt {
+                return None;
+            }
+            if i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals) {
+                Some(0.1)
+            } else if i.key_pressed(egui::Key::Minus) {
+                Some(-0.1)
+            } else if i.key_pressed(egui::Key::Num0) {
+                Some(0.0)
+            } else {
+                None
+            }
+        });
+        if let Some(delta) = scale_action {
+            let next = if delta == 0.0 {
+                1.0
+            } else {
+                (((self.theme.ui_scale + delta) * 100.0).round() / 100.0).clamp(0.85, 1.5)
+            };
+            if (next - self.theme.ui_scale).abs() > 0.001 {
+                self.theme.ui_scale = next;
+                self.theme.save();
+            }
+            self.push_local_notice(format!("Масштаб: {:.0}%", next * 100.0));
+        }
+
+        // Apply UI zoom crisply whenever it changes
+        let target_scale = self.theme.ui_scale.clamp(0.85, 1.5);
+        if (target_scale - self.last_applied_ui_scale).abs() > 0.001 {
+            ctx.set_zoom_factor(target_scale);
+            self.last_applied_ui_scale = target_scale;
         }
 
         let pal = self.theme.palette();
@@ -5029,6 +5545,19 @@ fn labeled_slider(
     range: std::ops::RangeInclusive<f32>,
     readout: String,
 ) -> bool {
+    labeled_slider_stepped(ui, pal, label, label, val, range, 0.0, readout)
+}
+
+fn labeled_slider_stepped(
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    label: &str,
+    id_salt: &str,
+    val: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    readout: String,
+) -> bool {
     let mut changed = false;
     let total_w = ui.available_width();
     let (row, _) = ui.allocate_exact_size(Vec2::new(total_w, 24.0), Sense::hover());
@@ -5037,14 +5566,18 @@ fn labeled_slider(
     p.text(Pos2::new(row.right(), row.center().y), Align2::RIGHT_CENTER, readout, FontId::monospace(10.5), pal.text_muted);
 
     let track_rect = Rect::from_min_max(Pos2::new(row.left() + 114.0, row.top()), Pos2::new(row.right() - 48.0, row.bottom()));
-    let resp = ui.interact(track_rect, Id::new(("hairline_slider", label)), Sense::click_and_drag());
+    let resp = ui.interact(track_rect, Id::new(("hairline_slider", id_salt)), Sense::click_and_drag());
     let min = *range.start();
     let max = *range.end();
     let span = (max - min).max(0.0001);
     if (resp.dragged() || resp.clicked()) && track_rect.width() > 1.0 {
         if let Some(pos) = resp.interact_pointer_pos() {
             let norm = ((pos.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
-            let next = min + norm * span;
+            let mut next = min + norm * span;
+            if step > 0.0 {
+                next = ((next / step).round() * step).clamp(min, max);
+                next = (next * 100.0).round() / 100.0;
+            }
             if (next - *val).abs() > 0.0005 {
                 *val = next;
                 changed = true;
@@ -5061,6 +5594,38 @@ fn labeled_slider(
     p.line_segment([Pos2::new(track_rect.left(), cy), Pos2::new(tx, cy)], Stroke::new(1.5_f32, with_alpha(pal.text_primary, 130)));
     p.circle_filled(Pos2::new(tx, cy), if resp.hovered() || resp.dragged() { 5.2 } else { 4.2 }, pal.text_primary);
     ui.add_space(4.0);
+    changed
+}
+
+const UI_SCALE_PRESETS: [f32; 5] = [0.85, 1.0, 1.15, 1.30, 1.50];
+
+fn draw_ui_scale_chips(ui: &mut egui::Ui, pal: &ThemePalette, ui_scale: &mut f32) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for preset in UI_SCALE_PRESETS {
+            let active = (*ui_scale - preset).abs() < 0.01;
+            let lbl = format!("{:.0}%", preset * 100.0);
+            if chip_button(ui, pal, &lbl, active).clicked() && !active {
+                *ui_scale = preset;
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+fn draw_ui_scale_chips_rtl(ui: &mut egui::Ui, pal: &ThemePalette, ui_scale: &mut f32) -> bool {
+    let mut changed = false;
+    ui.spacing_mut().item_spacing.x = 4.0;
+    for preset in UI_SCALE_PRESETS.iter().rev().copied() {
+        let active = (*ui_scale - preset).abs() < 0.01;
+        let lbl = format!("{:.0}%", preset * 100.0);
+        if chip_button(ui, pal, &lbl, active).clicked() && !active {
+            *ui_scale = preset;
+            changed = true;
+        }
+    }
     changed
 }
 
@@ -5156,6 +5721,152 @@ fn draw_qr_scan_action(ui: &mut egui::Ui, pal: &ThemePalette, scanning: bool) ->
         qcol,
     );
     !scanning && qresp.clicked()
+}
+
+fn is_ip_or_cidr(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    if let Some((addr, mask)) = s.split_once('/') {
+        return !addr.is_empty()
+            && addr.chars().all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':')
+            && !mask.is_empty()
+            && mask.len() <= 3
+            && mask.chars().all(|c| c.is_ascii_digit());
+    }
+    s.chars().all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':')
+}
+
+fn smart_rule_token(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+
+    // Known rule prefixes (normalize process aliases)
+    for (prefix, canonical) in [
+        ("processname:", "processName:"),
+        ("process_name:", "processName:"),
+        ("process:", "processName:"),
+        ("exe:", "processName:"),
+        ("processpath:", "processPath:"),
+        ("process_path:", "processPath:"),
+        ("suffix:", "suffix:"),
+        ("domain:", "domain:"),
+        ("keyword:", "keyword:"),
+        ("regex:", "regex:"),
+        ("ruleset:", "ruleset:"),
+    ] {
+        if lower.starts_with(prefix) {
+            let val = trimmed[prefix.len()..].trim();
+            if val.is_empty() {
+                return None;
+            }
+            return Some(format!("{canonical}{val}"));
+        }
+    }
+
+    // Executable name (case-insensitive)
+    if lower.ends_with(".exe") {
+        return Some(format!("processName:{trimmed}"));
+    }
+
+    // TLD zone starting with '.' (e.g. .ru, .рф)
+    if let Some(after_dot) = trimmed.strip_prefix('.') {
+        let clean = after_dot.trim();
+        if clean.is_empty() {
+            return None;
+        }
+        return Some(format!("suffix:{clean}"));
+    }
+
+    // IPv4 / IPv6 / CIDR kept verbatim
+    if is_ip_or_cidr(trimmed) {
+        return Some(trimmed.to_string());
+    }
+
+    // Strip http:// or https:// and trailing /path if a full URL was pasted
+    let without_scheme = if lower.starts_with("https://") {
+        &trimmed[8..]
+    } else if lower.starts_with("http://") {
+        &trimmed[7..]
+    } else {
+        trimmed
+    };
+    let host = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if host.is_empty() {
+        return None;
+    }
+    if is_ip_or_cidr(host) {
+        return Some(host.to_string());
+    }
+    if let Some(after_dot) = host.strip_prefix('.') {
+        let clean = after_dot.trim();
+        if clean.is_empty() {
+            return None;
+        }
+        return Some(format!("suffix:{clean}"));
+    }
+    Some(format!("suffix:{host}"))
+}
+
+fn describe_rule_token(token: &str, is_ru: bool) -> (&'static str, String) {
+    let t = token.trim();
+    let tl = t.to_ascii_lowercase();
+
+    for prefix in ["processname:", "process_name:", "process:", "exe:"] {
+        if tl.starts_with(prefix) {
+            return (
+                if is_ru { "Приложение" } else { "App" },
+                t[prefix.len()..].trim().to_string(),
+            );
+        }
+    }
+    for prefix in ["processpath:", "process_path:"] {
+        if tl.starts_with(prefix) {
+            return (
+                if is_ru { "Путь" } else { "Path" },
+                t[prefix.len()..].trim().to_string(),
+            );
+        }
+    }
+    if tl.starts_with("ruleset:") {
+        return (
+            if is_ru { "Список" } else { "List" },
+            t["ruleset:".len()..].trim().to_string(),
+        );
+    }
+    if tl.starts_with("keyword:") {
+        return (
+            if is_ru { "Слово" } else { "Keyword" },
+            t["keyword:".len()..].trim().to_string(),
+        );
+    }
+    if tl.starts_with("regex:") {
+        return ("Regex", t["regex:".len()..].trim().to_string());
+    }
+    if tl.starts_with("domain:") {
+        return (
+            if is_ru { "Домен" } else { "Domain" },
+            t["domain:".len()..].trim().to_string(),
+        );
+    }
+    if tl.starts_with("suffix:") {
+        let val = t["suffix:".len()..].trim().trim_start_matches('.');
+        if !val.is_empty() && !val.contains('.') {
+            return (if is_ru { "Зона" } else { "TLD" }, format!(".{val}"));
+        }
+        return (if is_ru { "Домен" } else { "Domain" }, val.to_string());
+    }
+    if t.contains('/') || is_ip_or_cidr(t) {
+        return (if is_ru { "IP / сеть" } else { "IP / CIDR" }, t.to_string());
+    }
+    (if is_ru { "Правило" } else { "Rule" }, t.to_string())
 }
 
 fn has_rule_line(bucket_text: &str, needle_lc: &str) -> bool {
@@ -5292,5 +6003,148 @@ fn apply_windows_rounded_corners(cc: &eframe::CreationContext<'_>) {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smart_rule_token_handles_common_inputs() {
+        assert_eq!(smart_rule_token(""), None);
+        assert_eq!(smart_rule_token("   "), None);
+        assert_eq!(smart_rule_token("process:"), None);
+
+        assert_eq!(
+            smart_rule_token("discord.exe"),
+            Some("processName:discord.exe".to_string())
+        );
+        assert_eq!(
+            smart_rule_token("Discord.EXE"),
+            Some("processName:Discord.EXE".to_string())
+        );
+        assert_eq!(
+            smart_rule_token("process:steam.exe"),
+            Some("processName:steam.exe".to_string())
+        );
+        assert_eq!(
+            smart_rule_token("exe:telegram.exe"),
+            Some("processName:telegram.exe".to_string())
+        );
+        assert_eq!(
+            smart_rule_token("process_name:obs64.exe"),
+            Some("processName:obs64.exe".to_string())
+        );
+        assert_eq!(
+            smart_rule_token(r"process_path:C:\Games\game.exe"),
+            Some(r"processPath:C:\Games\game.exe".to_string())
+        );
+
+        assert_eq!(smart_rule_token(".ru"), Some("suffix:ru".to_string()));
+        assert_eq!(smart_rule_token(".рф"), Some("suffix:рф".to_string()));
+        assert_eq!(
+            smart_rule_token("youtube.com"),
+            Some("suffix:youtube.com".to_string())
+        );
+        assert_eq!(
+            smart_rule_token("https://youtube.com/watch?v=123"),
+            Some("suffix:youtube.com".to_string())
+        );
+        assert_eq!(
+            smart_rule_token("http://example.org/foo/bar"),
+            Some("suffix:example.org".to_string())
+        );
+        assert_eq!(
+            smart_rule_token("youtube.com/shorts"),
+            Some("suffix:youtube.com".to_string())
+        );
+
+        assert_eq!(
+            smart_rule_token("192.168.0.0/16"),
+            Some("192.168.0.0/16".to_string())
+        );
+        assert_eq!(
+            smart_rule_token("1.1.1.1"),
+            Some("1.1.1.1".to_string())
+        );
+        assert_eq!(
+            smart_rule_token("2001:db8::/32"),
+            Some("2001:db8::/32".to_string())
+        );
+        assert_eq!(
+            smart_rule_token("ruleset:geoip-ru"),
+            Some("ruleset:geoip-ru".to_string())
+        );
+        assert_eq!(
+            smart_rule_token("domain:openai.com"),
+            Some("domain:openai.com".to_string())
+        );
+        assert_eq!(
+            smart_rule_token("keyword:anthropic"),
+            Some("keyword:anthropic".to_string())
+        );
+    }
+
+    #[test]
+    fn describe_rule_token_formats_ru_and_en() {
+        assert_eq!(
+            describe_rule_token("processName:discord.exe", true),
+            ("Приложение", "discord.exe".to_string())
+        );
+        assert_eq!(
+            describe_rule_token("processName:discord.exe", false),
+            ("App", "discord.exe".to_string())
+        );
+        assert_eq!(
+            describe_rule_token("suffix:ru", true),
+            ("Зона", ".ru".to_string())
+        );
+        assert_eq!(
+            describe_rule_token("suffix:youtube.com", true),
+            ("Домен", "youtube.com".to_string())
+        );
+        assert_eq!(
+            describe_rule_token("ruleset:geoip-ru", true),
+            ("Список", "geoip-ru".to_string())
+        );
+        assert_eq!(
+            describe_rule_token("192.168.0.0/16", true),
+            ("IP / сеть", "192.168.0.0/16".to_string())
+        );
+        assert_eq!(
+            describe_rule_token("192.168.0.0/16", false),
+            ("IP / CIDR", "192.168.0.0/16".to_string())
+        );
+    }
+
+    #[test]
+    fn theme_config_sanitizes_ui_scale() {
+        let mut cfg = NativeThemeConfig::default();
+        assert!((cfg.ui_scale - 1.0).abs() < f32::EPSILON);
+
+        cfg.ui_scale = f32::NAN;
+        cfg.sanitize();
+        assert!((cfg.ui_scale - 1.0).abs() < f32::EPSILON);
+
+        cfg.ui_scale = f32::INFINITY;
+        cfg.sanitize();
+        assert!((cfg.ui_scale - 1.0).abs() < f32::EPSILON);
+
+        cfg.ui_scale = f32::NEG_INFINITY;
+        cfg.sanitize();
+        assert!((cfg.ui_scale - 1.0).abs() < f32::EPSILON);
+
+        cfg.ui_scale = 0.2;
+        cfg.sanitize();
+        assert!((cfg.ui_scale - 0.85).abs() < f32::EPSILON);
+
+        cfg.ui_scale = 3.0;
+        cfg.sanitize();
+        assert!((cfg.ui_scale - 1.5).abs() < f32::EPSILON);
+
+        cfg.ui_scale = 1.25;
+        cfg.sanitize();
+        assert!((cfg.ui_scale - 1.25).abs() < f32::EPSILON);
     }
 }

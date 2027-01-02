@@ -21,7 +21,10 @@ import {
   type RowDensityId,
 } from '../../state/ThemeContext';
 import { useAether } from '../../state/AetherContext';
+import { useI18n } from '../../i18n';
 import { playClickSound } from '../../lib/sound';
+
+const UI_SCALE_PRESETS = [0.85, 1.0, 1.15, 1.3, 1.5] as const;
 
 const ORB_STYLES: { id: OrbStyleId; label: string }[] = [
   { id: 'frosted', label: 'Frosted' },
@@ -104,6 +107,8 @@ export function AppearanceTab() {
     importThemeCode,
   } = useTheme();
   const { notify } = useAether();
+  const { locale } = useI18n();
+  const isRu = locale === 'ru';
 
   const [presetName, setPresetName] = useState('');
   const [importInput, setImportInput] = useState('');
@@ -296,12 +301,57 @@ export function AppearanceTab() {
         </div>
       </section>
 
-      {/* 3. Hero Visual Mode (Ribbons + Alternatives) */}
+      {/* 3. UI Scale */}
       <section className="pb-4 border-b border-[var(--border-hairline)]">
-        <SectionLabel>Hero Visual</SectionLabel>
+        <div className="flex items-center justify-between mb-2.5">
+          <div className="text-[10.5px] font-medium uppercase tracking-[0.09em] text-[var(--text-muted)]">
+            {isRu ? 'Масштаб интерфейса' : 'UI Scale'}
+          </div>
+          <span className="text-[10.5px] text-[var(--text-dim)] tabular-nums">
+            Ctrl + / − / 0
+          </span>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5 mb-2.5">
+          {UI_SCALE_PRESETS.map((scale) => {
+            const active = Math.abs(settings.uiScale - scale) < 0.005;
+            return (
+              <button
+                key={scale}
+                type="button"
+                onClick={() => {
+                  tick();
+                  updateTheme({ uiScale: scale });
+                }}
+                className={`h-[28px] px-3 rounded-[7px] border text-[11.5px] tabular-nums transition-colors ${
+                  active
+                    ? 'border-[var(--border-rim-bright)] bg-[var(--surface-glass-active)] text-[var(--text-primary)]'
+                    : 'border-[var(--border-hairline)] bg-[var(--surface-glass)] text-[var(--text-secondary)] hover:border-[var(--border-rim)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {Math.round(scale * 100)}%
+              </button>
+            );
+          })}
+        </div>
+
+        <RangeRow
+          label={isRu ? 'Масштаб' : 'Scale'}
+          value={settings.uiScale}
+          min={0.85}
+          max={1.5}
+          step={0.05}
+          displayValue={`${Math.round(settings.uiScale * 100)}%`}
+          onChange={(value) => updateTheme({ uiScale: value })}
+        />
+      </section>
+
+      {/* 4. Hero Visual Mode (Ribbons + Alternatives) */}
+      <section className="pb-4 border-b border-[var(--border-hairline)]">
+        <SectionLabel>{isRu ? 'Визуал' : 'Hero Visual'}</SectionLabel>
 
         <div className="text-[10px] text-[var(--text-dim)] tracking-[0.04em] mb-1.5">
-          Ribbons
+          {isRu ? 'Ленты' : 'Ribbons'}
         </div>
         <div className="grid grid-cols-3 gap-2 mb-3">
           {ribbonVisuals.map((visual) => {
@@ -327,10 +377,10 @@ export function AppearanceTab() {
                       : 'text-[var(--text-secondary)]'
                   }`}
                 >
-                  {visual.label}
+                  {isRu ? visual.labelRu : visual.label}
                 </span>
                 <span className="text-[10px] text-[var(--text-muted)] leading-snug mt-0.5 line-clamp-1">
-                  {visual.description}
+                  {isRu ? visual.descriptionRu : visual.description}
                 </span>
               </button>
             );
@@ -338,7 +388,7 @@ export function AppearanceTab() {
         </div>
 
         <div className="text-[10px] text-[var(--text-dim)] tracking-[0.04em] mb-1.5">
-          Alternatives
+          {isRu ? 'Другие формы' : 'Alternatives'}
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {altVisuals.map((visual) => {
@@ -364,10 +414,10 @@ export function AppearanceTab() {
                       : 'text-[var(--text-secondary)]'
                   }`}
                 >
-                  {visual.label}
+                  {isRu ? visual.labelRu : visual.label}
                 </span>
                 <span className="text-[10px] text-[var(--text-muted)] leading-snug mt-0.5 line-clamp-1">
-                  {visual.description}
+                  {isRu ? visual.descriptionRu : visual.description}
                 </span>
               </button>
             );

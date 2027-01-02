@@ -53,8 +53,10 @@ export interface ThemePreset {
 export interface HeroVisualOption {
   id: HeroVisualId;
   label: string;
+  labelRu: string;
   group: 'ribbon' | 'alt';
   description: string;
+  descriptionRu: string;
   shaderMode: number; // -1 when disabled
 }
 
@@ -83,6 +85,7 @@ export interface ThemeSettings {
   rowDensity: RowDensityId;
   backdrop: BackdropModeId;
   soundEnabled: boolean;
+  uiScale: number; // 0.85..1.5
 }
 
 export interface SavedThemePreset {
@@ -145,71 +148,91 @@ export const HERO_VISUALS: HeroVisualOption[] = [
   {
     id: 'glass-ribbon',
     label: 'Liquid Glass',
+    labelRu: 'Жидкое стекло',
     group: 'ribbon',
     description: 'Clear blown borosilicate ribbon',
+    descriptionRu: 'Прозрачный боросиликат',
     shaderMode: 0,
   },
   {
     id: 'chrome-ribbon',
     label: 'Chrome Silk',
+    labelRu: 'Хромовый шёлк',
     group: 'ribbon',
     description: 'Liquid mercury mirror band',
+    descriptionRu: 'Зеркальная ртутная лента',
     shaderMode: 1,
   },
   {
     id: 'prism-ribbon',
     label: 'Prism Crystal',
+    labelRu: 'Призма-кристалл',
     group: 'ribbon',
     description: 'Spectral dispersion glass ribbon',
+    descriptionRu: 'Спектральная дисперсия',
     shaderMode: 2,
   },
   {
     id: 'trefoil-knot',
     label: 'Obsidian Knot',
+    labelRu: 'Обсидиановый узел',
     group: 'alt',
     description: 'Floating 3D glass trefoil',
+    descriptionRu: 'Объёмное 3D-стекло',
     shaderMode: 3,
   },
   {
     id: 'orbital-rings',
     label: 'Orbital Rings',
+    labelRu: 'Орбитальные кольца',
     group: 'alt',
     description: 'Concentric optical gyro rings',
+    descriptionRu: 'Концентрический гироскоп',
     shaderMode: 4,
   },
   {
     id: 'aurora-horizon',
     label: 'Glass Horizon',
+    labelRu: 'Стеклянный горизонт',
     group: 'alt',
     description: 'Minimal curved glass wave',
+    descriptionRu: 'Плавная световая волна',
     shaderMode: 5,
   },
   {
     id: 'liquid-lens',
     label: 'Liquid Lens',
+    labelRu: 'Жидкая линза',
     group: 'alt',
     description: 'Biconvex optical dispersion lens',
+    descriptionRu: 'Двояковыпуклая оптика',
     shaderMode: 6,
   },
   {
     id: 'mobius-glass',
     label: 'Mobius Glass',
+    labelRu: 'Лента Мёбиуса',
     group: 'alt',
     description: 'Seamless half-twist glass loop',
+    descriptionRu: 'Непрерывный полуоборот',
     shaderMode: 7,
   },
   {
     id: 'traffic-aurora',
     label: 'Traffic Aurora',
+    labelRu: 'Аврора трафика',
     group: 'alt',
     description: 'Concentric reactive glass arcs',
+    descriptionRu: 'Реактивные световые дуги',
     shaderMode: 8,
   },
   {
     id: 'none',
     label: 'Minimal Off',
+    labelRu: 'Без визуала',
     group: 'alt',
     description: 'Pure canvas, 0% GPU usage',
+    descriptionRu: 'Чистый фон, 0% GPU',
     shaderMode: -1,
   },
 ];
@@ -278,6 +301,7 @@ export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
   rowDensity: 'airy',
   backdrop: 'none',
   soundEnabled: false,
+  uiScale: 1.0,
 };
 
 const STORAGE_KEY = 'aether.customization.v1';
@@ -406,6 +430,10 @@ function sanitizeThemeSettings(parsed: Partial<ThemeSettings> | null | undefined
       typeof parsed.soundEnabled === 'boolean'
         ? parsed.soundEnabled
         : DEFAULT_THEME_SETTINGS.soundEnabled,
+    uiScale:
+      typeof parsed.uiScale === 'number' && Number.isFinite(parsed.uiScale)
+        ? clamp(Math.round(parsed.uiScale * 100) / 100, 0.85, 1.5)
+        : DEFAULT_THEME_SETTINGS.uiScale,
   };
 }
 
@@ -543,6 +571,43 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, [savedPresets]);
 
+  // Apply UI scale cleanly on the root document element
+  useEffect(() => {
+    const root = document.documentElement;
+    if (Math.abs(settings.uiScale - 1) < 0.001) {
+      root.style.zoom = '';
+    } else {
+      root.style.zoom = String(settings.uiScale);
+    }
+  }, [settings.uiScale]);
+
+  // Keyboard shortcuts: Ctrl + / Ctrl = (zoom in), Ctrl - (zoom out), Ctrl 0 (reset)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (e.key === '+' || e.key === '=' || e.code === 'Equal' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        setSettings((prev) => ({
+          ...prev,
+          uiScale: clamp(Math.round((prev.uiScale + 0.1) * 100) / 100, 0.85, 1.5),
+        }));
+      } else if (e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract') {
+        e.preventDefault();
+        setSettings((prev) => ({
+          ...prev,
+          uiScale: clamp(Math.round((prev.uiScale - 0.1) * 100) / 100, 0.85, 1.5),
+        }));
+      } else if (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0') {
+        e.preventDefault();
+        setSettings((prev) =>
+          prev.uiScale === 1.0 ? prev : { ...prev, uiScale: 1.0 },
+        );
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   // Sync Windows 11 native backdrop via Tauri when running inside desktop shell
   useEffect(() => {
     const root = document.documentElement;
@@ -654,6 +719,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       }
       if (patch.ribbonSpeed !== undefined) {
         next.ribbonSpeed = clamp(patch.ribbonSpeed, 0.2, 2.0);
+      }
+      if (patch.uiScale !== undefined) {
+        next.uiScale = Number.isFinite(patch.uiScale)
+          ? clamp(Math.round(patch.uiScale * 100) / 100, 0.85, 1.5)
+          : DEFAULT_THEME_SETTINGS.uiScale;
       }
       return next;
     });
