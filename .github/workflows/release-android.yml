@@ -54,6 +54,37 @@ jobs:
         with:
           gradle-version: '9.6.1'
 
+      - name: Configure Android Release Signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "::notice::ANDROID_KEYSTORE_BASE64 is not configured; continuing with debug signing."
+            exit 0
+          fi
+          if [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ] || [ -z "${ANDROID_KEY_ALIAS:-}" ] || [ -z "${ANDROID_KEY_PASSWORD:-}" ]; then
+            echo "::notice::Android release signing secrets are incomplete; continuing with debug signing."
+            exit 0
+          fi
+          KEYSTORE_PATH="$RUNNER_TEMP/aether-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+          if [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "::warning::Decoded release keystore is empty; continuing with debug signing."
+            rm -f "$KEYSTORE_PATH"
+            exit 0
+          fi
+          {
+            printf 'AETHER_KEYSTORE_PATH=%s\n' "$KEYSTORE_PATH"
+            printf 'AETHER_KEYSTORE_PASSWORD=%s\n' "$ANDROID_KEYSTORE_PASSWORD"
+            printf 'AETHER_KEY_ALIAS=%s\n' "$ANDROID_KEY_ALIAS"
+            printf 'AETHER_KEY_PASSWORD=%s\n' "$ANDROID_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+          echo "::notice::Configured persistent Android release keystore signing."
+
       - name: Build Release APK
         working-directory: android
         run: |

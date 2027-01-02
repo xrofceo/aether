@@ -303,6 +303,8 @@ class AetherVpnService : VpnService() {
     private fun updateState(next: String) {
         connectionState = next
         listener?.onStateChanged(next, activeProfileId)
+        AetherTileService.requestRefresh(this)
+        AetherWidgetProvider.refreshAll(this)
     }
 
     private fun emitLog(level: String, source: String, message: String) {

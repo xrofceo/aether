@@ -1,11 +1,27 @@
 package app.aether.vpn
 
+import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 
 class AetherTileService : TileService() {
+
+    companion object {
+        fun requestRefresh(context: Context) {
+            runCatching {
+                val appContext = context.applicationContext
+                requestListeningState(
+                    appContext,
+                    ComponentName(appContext, AetherTileService::class.java),
+                )
+            }
+        }
+    }
 
     override fun onStartListening() {
         super.onStartListening()
@@ -18,7 +34,7 @@ class AetherTileService : TileService() {
             AetherVpnService.connectionState == "connecting"
         ) {
             AetherVpnService.stop(this)
-            syncTileState(Tile.STATE_INACTIVE)
+            syncTileState("disconnecting")
             return
         }
 
@@ -29,7 +45,18 @@ class AetherTileService : TileService() {
             val open = Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
-            startActivityAndCollapse(open)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val pending = PendingIntent.getActivity(
+                    this,
+                    100,
+                    open,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                startActivityAndCollapse(pending)
+            } else {
+                @Suppress("DEPRECATION")
+                startActivityAndCollapse(open)
+            }
             return
         }
 
@@ -57,17 +84,26 @@ class AetherTileService : TileService() {
             profile.name,
             settings.optInt("mtu", 1400),
         )
-        syncTileState(Tile.STATE_ACTIVE)
+        syncTileState("connecting", profile.name)
     }
 
-    private fun syncTileState(forced: Int? = null) {
+    private fun syncTileState(forcedState: String? = null, forcedNodeName: String? = null) {
         val tile = qsTile ?: return
-        val state = forced ?: when (AetherVpnService.connectionState) {
-            "connected", "connecting" -> Tile.STATE_ACTIVE
-            else -> Tile.STATE_INACTIVE
+        val connState = forcedState ?: AetherVpnService.connectionState
+        val isActive = connState == "connected" || connState == "connecting"
+        tile.state = if (isActive) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        tile.label = if (isActive) {
+            (forcedNodeName ?: AetherVpnService.activeNodeName).ifBlank { "Aether" }
+        } else {
+            "Aether"
         }
-        tile.state = state
-        tile.label = if (state == Tile.STATE_ACTIVE) AetherVpnService.activeNodeName else "Aether"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            tile.subtitle = when (connState) {
+                "connected" -> "Connected"
+                "connecting" -> "Connecting..."
+                else -> "Standby"
+            }
+        }
         tile.updateTile()
     }
 }

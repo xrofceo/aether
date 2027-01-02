@@ -331,6 +331,7 @@ struct NativeThemeConfig {
     clipboard_watcher: bool,
     auto_check_updates: bool,
     favorites: Vec<i64>,
+    hud: crate::hud_overlay::HudConfig,
 }
 
 impl Default for NativeThemeConfig {
@@ -354,6 +355,7 @@ impl Default for NativeThemeConfig {
             clipboard_watcher: true,
             auto_check_updates: true,
             favorites: Vec::new(),
+            hud: crate::hud_overlay::HudConfig::default(),
         }
     }
 }
@@ -529,6 +531,13 @@ pub struct AetherApp {
     local_notice: Option<(String, Instant)>,
     qr_scanning: bool,
     qr_rx: Option<std::sync::mpsc::Receiver<crate::qr_screen::QrScanOutcome>>,
+    app_icons: crate::app_icons::AppIconCache,
+    flow_stats_period: usize, // 0=Потоки, 1=Сессия, 2=День, 3=Неделя
+    last_tray_tooltip_at: Instant,
+    last_tray_tooltip: String,
+    last_fg_poll_at: Instant,
+    active_smart_exe: Option<String>,
+    pre_smart_action: Option<String>,
 
     // Shader animation state (smoothly damped on CPU)
     last_frame: Instant,
@@ -661,6 +670,13 @@ impl AetherApp {
             local_notice: None,
             qr_scanning: false,
             qr_rx: None,
+            app_icons: crate::app_icons::AppIconCache::new(),
+            flow_stats_period: 0,
+            last_tray_tooltip_at: Instant::now(),
+            last_tray_tooltip: String::new(),
+            last_fg_poll_at: Instant::now(),
+            active_smart_exe: None,
+            pre_smart_action: None,
             last_frame: Instant::now(),
             last_dt: 0.016,
             sim_time: 0.0,
@@ -2433,9 +2449,114 @@ impl AetherApp {
         );
         ui.add_space(12.0);
 
-        // Sub-tab 1: Поток (merged live connections Bezier flow diagram!)
+        // Sub-tab 1: Поток (merged live connections Bezier flow diagram + per-app traffic stats!)
         if self.route_sub_tab == 1 {
-            if snap.connections.is_empty() {
+            // Compact view toggle: Потоки | Сессия | День | Неделя
+            ui.horizontal(|ui| {
+                for (pi, plbl) in ["Потоки", "Сессия", "День", "Неделя"].iter().enumerate() {
+                    let active = self.flow_stats_period == pi;
+                    let col = if active { pal.text_primary } else { pal.text_muted };
+                    let (cr, resp) = ui.allocate_exact_size(Vec2::new(56.0, 20.0), Sense::click());
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if active {
+                        ui.painter().rect_filled(cr, CornerRadius::same(5), pal.surface_active);
+                    }
+                    ui.painter().text(
+                        cr.center(),
+                        Align2::CENTER_CENTER,
+                        *plbl,
+                        FontId::new(10.5, FontFamily::Proportional),
+                        col,
+                    );
+                    if resp.clicked() {
+                        self.flow_stats_period = pi;
+                    }
+                    ui.add_space(4.0);
+                }
+            });
+            ui.add_space(8.0);
+
+            if self.flow_stats_period > 0 {
+                let mut rows: Vec<(&str, u64)> = snap
+                    .app_traffic
+                    .iter()
+                    .map(|a| {
+                        let bytes = match self.flow_stats_period {
+                            1 => a.session_bytes,
+                            2 => a.day_bytes,
+                            _ => a.week_bytes,
+                        };
+                        (a.label.as_str(), bytes)
+                    })
+                    .filter(|(_, b)| *b > 0)
+                    .collect();
+                rows.sort_by(|a, b| b.1.cmp(&a.1));
+                let total: u64 = rows.iter().map(|(_, b)| *b).sum();
+                if rows.is_empty() {
+                    ui.add_space(64.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new("Нет данных о трафике за выбранный период.").size(12.5).color(pal.text_secondary));
+                    });
+                } else {
+                    let period_label = match self.flow_stats_period {
+                        1 => "за сессию",
+                        2 => "за 24 часа",
+                        _ => "за 7 дней",
+                    };
+                    ui.label(
+                        egui::RichText::new(format!("Всего {period_label}: {} · {} прилож.", format_bytes_short(total), rows.len()))
+                            .font(FontId::monospace(10.5))
+                            .color(pal.text_muted),
+                    );
+                    ui.add_space(10.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("app_traffic_stats_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let avail_w = (ui.available_width() - 8.0).max(240.0);
+                            let icon_ctx = ui.ctx().clone();
+                            let app_icons = &mut self.app_icons;
+                            for (label, bytes) in rows {
+                                let (rr, _) = ui.allocate_exact_size(Vec2::new(avail_w, 40.0), Sense::hover());
+                                let frac = if total > 0 { (bytes as f32 / total as f32).clamp(0.02, 1.0) } else { 0.0 };
+                                let tex_id = app_icons.get_or_load(&icon_ctx, label).map(|t| t.id());
+                                let p = ui.painter();
+                                p.line_segment(
+                                    [Pos2::new(rr.left(), rr.bottom()), Pos2::new(rr.right(), rr.bottom())],
+                                    Stroke::new(0.5_f32, pal.border_hairline),
+                                );
+                                if let Some(tid) = tex_id {
+                                    let ir = Rect::from_center_size(Pos2::new(rr.left() + 10.0, rr.center().y - 3.0), Vec2::splat(16.0));
+                                    p.image(tid, ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                                } else {
+                                    p.circle_filled(Pos2::new(rr.left() + 8.0, rr.center().y - 3.0), 3.0, pal.text_muted);
+                                }
+                                p.text(
+                                    Pos2::new(rr.left() + 26.0, rr.center().y - 3.0),
+                                    Align2::LEFT_CENTER,
+                                    label,
+                                    FontId::new(12.0, FontFamily::Name("semibold".into())),
+                                    pal.text_primary,
+                                );
+                                p.text(
+                                    Pos2::new(rr.right(), rr.center().y - 3.0),
+                                    Align2::RIGHT_CENTER,
+                                    format!("{} ({:.0}%)", format_bytes_short(bytes), frac * 100.0),
+                                    FontId::monospace(10.5),
+                                    pal.text_secondary,
+                                );
+                                let bar_y = rr.bottom() - 6.0;
+                                let bar_w = (avail_w - 26.0) * frac;
+                                p.line_segment(
+                                    [Pos2::new(rr.left() + 26.0, bar_y), Pos2::new(rr.left() + 26.0 + bar_w, bar_y)],
+                                    Stroke::new(2.0_f32, with_alpha(pal.text_primary, 130)),
+                                );
+                            }
+                        });
+                }
+            } else if snap.connections.is_empty() {
                 ui.add_space(104.0);
                 ui.vertical_centered(|ui| {
                     let (ir, _) = ui.allocate_exact_size(Vec2::new(22.0, 18.0), Sense::hover());
@@ -2606,6 +2727,7 @@ impl AetherApp {
 
                         // Left source rows + animated cubic Bezier streams to bucket cards
                         let flow_speed = 0.55 + self.smooth_traffic * 0.70;
+                        let icon_ctx = ui.ctx().clone();
                         for (i, c) in snap.connections.iter().enumerate() {
                             let tok = if c.rule_token.trim().is_empty() {
                                 format!("domain:{}", c.label)
@@ -2613,37 +2735,64 @@ impl AetherApp {
                                 c.rule_token.clone()
                             };
                             let b = classify_row(&c.label, &tok, &c.outbound);
+                            // Item 7: Compare configured rule bucket against REAL core outbound
+                            let actual_lo = c.outbound.to_ascii_lowercase();
+                            let actual_b = if actual_lo.contains("direct") || actual_lo.contains("bypass") || actual_lo == "freedom" {
+                                1
+                            } else if actual_lo.contains("block") || actual_lo.contains("reject") || actual_lo == "blackhole" {
+                                2
+                            } else {
+                                0
+                            };
+                            let mismatch = !actual_lo.is_empty() && actual_b != b;
                             let col = bucket_meta[b].1;
                             let ry = canvas_rect.top() + i as f32 * (row_h + gap_y);
                             let row = Rect::from_min_size(Pos2::new(canvas_rect.left(), ry), Vec2::new(left_w, row_h));
+
+                            // Item 5: Extract & cache real Windows .exe icon (falls back to dot for domains)
+                            let icon_tid = self.app_icons.get_or_load(&icon_ctx, &c.label).map(|t| t.id());
 
                             let p = ui.painter();
                             p.line_segment(
                                 [Pos2::new(row.left(), row.bottom()), Pos2::new(row.right(), row.bottom())],
                                 Stroke::new(0.5_f32, pal.border_hairline),
                             );
-                            p.circle_filled(Pos2::new(row.left() + 6.0, row.center().y), 2.8, col);
-                            let name_clip = Rect::from_min_max(Pos2::new(row.left() + 16.0, row.top()), Pos2::new(row.right() - 128.0, row.bottom()));
+                            if let Some(tid) = icon_tid {
+                                let ir = Rect::from_center_size(Pos2::new(row.left() + 9.0, row.center().y), Vec2::splat(16.0));
+                                p.image(tid, ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                            } else {
+                                p.circle_filled(Pos2::new(row.left() + 7.0, row.center().y), 2.8, col);
+                            }
+                            let name_clip = Rect::from_min_max(Pos2::new(row.left() + 20.0, row.top()), Pos2::new(row.right() - 128.0, row.bottom()));
                             p.with_clip_rect(name_clip).text(
-                                Pos2::new(row.left() + 18.0, row.top() + 17.0),
+                                Pos2::new(row.left() + 22.0, row.top() + 17.0),
                                 Align2::LEFT_CENTER,
                                 &c.label,
                                 FontId::new(12.0, FontFamily::Name("semibold".into())),
                                 pal.text_primary,
                             );
-                            let sub = format!(
-                                "{}× · {}  ↓{} ↑{}",
-                                c.count,
-                                format_bytes_short(c.bytes),
-                                format_bytes_short(c.down_bytes),
-                                format_bytes_short(c.up_bytes),
-                            );
+                            let sub = if mismatch {
+                                let fact = match actual_b {
+                                    1 => "Прямо",
+                                    2 => "Блок",
+                                    _ => "VPN",
+                                };
+                                format!("{}× · {} · факт: {fact}", c.count, format_bytes_short(c.bytes))
+                            } else {
+                                format!(
+                                    "{}× · {}  ↓{} ↑{}",
+                                    c.count,
+                                    format_bytes_short(c.bytes),
+                                    format_bytes_short(c.down_bytes),
+                                    format_bytes_short(c.up_bytes),
+                                )
+                            };
                             p.with_clip_rect(name_clip).text(
-                                Pos2::new(row.left() + 18.0, row.top() + 33.0),
+                                Pos2::new(row.left() + 22.0, row.top() + 33.0),
                                 Align2::LEFT_CENTER,
                                 sub,
                                 FontId::monospace(9.2),
-                                pal.text_muted,
+                                if mismatch { pal.status_mid } else { pal.text_muted },
                             );
 
                             // Segmented [VPN | Прямо | Блок] pill
@@ -3642,6 +3791,11 @@ impl AetherApp {
                     }
                 });
 
+                ui.add_space(12.0);
+                if crate::hud_overlay::draw_hud_settings_card(ui, &mut self.theme.hud, accent) {
+                    changed = true;
+                }
+
                 ui.add_space(14.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if text_action(ui, &pal, "↺ Reset Defaults", true, false).clicked() {
@@ -3830,8 +3984,8 @@ impl AetherApp {
                     },
                 );
 
-                // 8. Auto-Failover
-                let af_on = self.theme.auto_failover;
+                // 8. Auto-Failover (backed by core-prefs.json & live health monitor)
+                let af_on = snap.auto_failover;
                 let af_pos = *self.toggle_anims.get("af").unwrap_or(&(if af_on { 1.0 } else { 0.0 }));
                 let mut next_af_pos = af_pos;
                 setting_row(
@@ -3841,8 +3995,7 @@ impl AetherApp {
                     "Automatically switch to the next fastest node if current drops",
                     |ui| {
                         if toggle_pill_anim(ui, &pal, accent, af_on, &mut next_af_pos, dt).clicked() {
-                            self.theme.auto_failover = !self.theme.auto_failover;
-                            save_cfg = true;
+                            self.engine.toggle_auto_failover();
                         }
                     },
                 );
@@ -3884,22 +4037,40 @@ impl AetherApp {
                 );
                 self.toggle_anims.insert("cb", next_cb_pos);
 
-                // 11. Diagnostics row (matching reference!)
+                // 11. Diagnostics row (real IP/country/DNS/IPv6 leak check + 5 MB speedtest!)
+                let diag_sub = snap
+                    .diag_summary
+                    .clone()
+                    .unwrap_or_else(|| "Compare direct vs tunnel IP, country, leak check & speedtest".to_string());
                 setting_row(
                     ui,
                     &pal,
                     "Диагностика",
-                    "Compare direct vs tunnel IP, country, leak check & speedtest",
+                    &diag_sub,
                     |ui| {
-                        if text_action(ui, &pal, "Тест скорости", true, false).clicked() {
-                            self.push_local_notice("Speedtest queued");
-                        }
-                        ui.add_space(12.0);
-                        if text_action(ui, &pal, "Check IP", true, false).clicked() {
-                            self.push_local_notice("Checking IP diagnostics...");
+                        if snap.diag_running {
+                            ui.label(egui::RichText::new("Проверка...").size(11.0).color(accent));
+                        } else {
+                            if text_action(ui, &pal, "Тест скорости", true, false).clicked() {
+                                self.engine.run_speedtest();
+                            }
+                            ui.add_space(12.0);
+                            if text_action(ui, &pal, "Check IP", true, false).clicked() {
+                                self.engine.run_ip_diagnostics();
+                            }
                         }
                     },
                 );
+                if snap.diag_dns_leak || snap.diag_ipv6_leak {
+                    let mut flags = Vec::new();
+                    if snap.diag_dns_leak {
+                        flags.push("IP/DNS leak warning");
+                    }
+                    if snap.diag_ipv6_leak {
+                        flags.push("IPv6 leak warning");
+                    }
+                    ui.label(egui::RichText::new(flags.join(" · ")).size(10.5).color(pal.status_mid));
+                }
 
                 // 12. Global Hotkeys row
                 setting_row(
@@ -3981,16 +4152,84 @@ impl AetherApp {
                     }
                 });
 
-                // 16. Backups row
-                setting_row(ui, &pal, "Backups", "Export or restore configuration snapshot JSON", |ui| {
-                    if text_action(ui, &pal, "Restore", true, false).clicked() {
-                        self.push_local_notice("Paste JSON snapshot to restore");
+                // 16. Backups row (full `.aether` file export / import!)
+                setting_row(ui, &pal, "Backups", "Export or import full .aether backup (themes, HUD, rules, subs)", |ui| {
+                    if text_action(ui, &pal, "Import .aether", true, false).clicked() {
+                        if let Some(path) = crate::file_dialog::pick_open_aether_file() {
+                            match std::fs::read_to_string(&path) {
+                                Ok(raw) => match aether_core::parse_backup(&raw) {
+                                    Ok(b) => {
+                                        if let Some(tj) = b.theme_json {
+                                            if let Ok(mut parsed) = serde_json::from_value::<NativeThemeConfig>(tj) {
+                                                parsed.favorites = b.favorites.clone();
+                                                self.theme = parsed;
+                                                apply_egui_visuals(ctx, self.theme.palette());
+                                                self.theme.save();
+                                            }
+                                        }
+                                        if let Some(hj) = b.hud_json {
+                                            if let Ok(hud) = serde_json::from_value::<crate::hud_overlay::HudConfig>(hj) {
+                                                self.theme.hud = hud;
+                                                self.theme.hud.clamp();
+                                                self.theme.save();
+                                            }
+                                        }
+                                        if let Some(sj) = b.smart_profiles_json {
+                                            if let Ok(sp) = serde_json::from_value::<SmartProfilesStore>(sj) {
+                                                self.smart_profiles = sp;
+                                                self.smart_profiles.save();
+                                            }
+                                        }
+                                        self.engine.apply_backup_routes_and_groups(b.routes, b.groups);
+                                        self.push_local_notice("Backup .aether imported");
+                                    }
+                                    Err(e) => self.push_local_notice(format!("Invalid backup: {e}")),
+                                },
+                                Err(e) => self.push_local_notice(format!("Read error: {e}")),
+                            }
+                        }
                     }
                     ui.add_space(12.0);
-                    if text_action(ui, &pal, "Export Snapshot", true, false).clicked() {
-                        if let Ok(json) = serde_json::to_string_pretty(&self.theme) {
-                            ui.ctx().copy_text(json);
-                            self.push_local_notice("Snapshot copied to clipboard");
+                    if text_action(ui, &pal, "Export .aether", true, false).clicked() {
+                        if let Some(path) = crate::file_dialog::pick_save_aether_file("aether-backup.aether") {
+                            let backup = aether_core::AetherBackup {
+                                version: aether_core::BACKUP_FORMAT_VERSION,
+                                created_at_unix: std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_secs())
+                                    .unwrap_or(0),
+                                theme_json: serde_json::to_value(&self.theme).ok(),
+                                hud_json: serde_json::to_value(&self.theme.hud).ok(),
+                                smart_profiles_json: serde_json::to_value(&self.smart_profiles).ok(),
+                                favorites: self.theme.favorites.clone(),
+                                routes: snap
+                                    .routes
+                                    .iter()
+                                    .map(|r| aether_core::BackupRoute {
+                                        name: r.name.clone(),
+                                        active: r.active,
+                                        default_outbound: r.default_outbound,
+                                        direct: r.direct.clone(),
+                                        proxy: r.proxy.clone(),
+                                        block: r.block.clone(),
+                                    })
+                                    .collect(),
+                                groups: snap
+                                    .groups
+                                    .iter()
+                                    .map(|g| aether_core::BackupGroup {
+                                        name: g.name.clone(),
+                                        is_subscription: g.is_subscription,
+                                        url: None,
+                                    })
+                                    .collect(),
+                            };
+                            match aether_core::serialize_backup(&backup)
+                                .and_then(|json| std::fs::write(&path, json).map_err(|e| e.to_string()))
+                            {
+                                Ok(()) => self.push_local_notice("Saved .aether backup"),
+                                Err(e) => self.push_local_notice(format!("Export failed: {e}")),
+                            }
                         }
                     }
                 });
@@ -4255,6 +4494,85 @@ impl eframe::App for AetherApp {
                 self.engine.import_uri(link);
                 self.push_local_notice("Imported from clipboard");
             }
+        }
+
+        // Item 2: Smart Profiles foreground watcher (throttled every 2.5s)
+        if self.smart_profiles.enabled
+            && !self.smart_profiles.rules.is_empty()
+            && self.last_fg_poll_at.elapsed() >= Duration::from_secs(2)
+        {
+            self.last_fg_poll_at = Instant::now();
+            if let Some(fg) = aether_core::foreground_process_name() {
+                if let Some(rule) = self.smart_profiles.match_exe(&fg) {
+                    if self.active_smart_exe.as_deref() != Some(rule.exe.as_str()) {
+                        if self.active_smart_exe.is_none() {
+                            self.pre_smart_action = Some(snap.connection_state.clone());
+                        }
+                        self.active_smart_exe = Some(rule.exe.clone());
+                        self.engine.apply_smart_action(&rule.action, &rule.exe);
+                    }
+                } else if self.active_smart_exe.take().is_some() {
+                    if self.pre_smart_action.take().as_deref() == Some("connected")
+                        && snap.connection_state != "connected"
+                    {
+                        self.engine.apply_smart_action("connect", "smart-restore");
+                    }
+                }
+            }
+        }
+
+        // Item 6: Live tray tooltip (~1 Hz, only when changed)
+        if self.last_tray_tooltip_at.elapsed() >= Duration::from_secs(1) {
+            self.last_tray_tooltip_at = Instant::now();
+            let tip = if snap.connection_state == "connected" {
+                let node = if snap.active_profile_name.trim().is_empty() {
+                    "Connected"
+                } else {
+                    snap.active_profile_name.trim()
+                };
+                let ping = snap
+                    .active_latency_ms
+                    .map(|ms| format!(" · {ms} ms"))
+                    .unwrap_or_default();
+                let spd = format!(" · ↓{}", crate::hud_overlay::format_speed(snap.down_bps));
+                format!("Aether · {node}{ping}{spd}")
+            } else if snap.connection_state == "connecting" {
+                "Aether · Connecting...".to_string()
+            } else {
+                "Aether · Disconnected".to_string()
+            };
+            if tip != self.last_tray_tooltip {
+                if let Some(t) = self.tray.as_ref() {
+                    t.set_tooltip(&tip);
+                }
+                self.last_tray_tooltip = tip;
+            }
+        }
+
+        // Item 8: Customizable Mini-HUD floating overlay
+        if self.theme.hud.enabled {
+            let mode_lbl = if snap.tun_enabled {
+                "TUN"
+            } else if snap.sysproxy_enabled {
+                "SYS"
+            } else {
+                "DIRECT"
+            };
+            let hud_data = crate::hud_overlay::HudData {
+                connected: snap.connection_state == "connected",
+                node_name: if snap.active_profile_name.trim().is_empty() {
+                    "Standby"
+                } else {
+                    &snap.active_profile_name
+                },
+                latency_ms: snap.active_latency_ms,
+                down_bps: snap.down_bps,
+                up_bps: snap.up_bps,
+                uptime_secs: snap.uptime_secs,
+                mode_label: mode_lbl,
+                accent: self.theme.accent_color(&pal),
+            };
+            crate::hud_overlay::draw_hud_viewport(ctx, &mut self.theme.hud, &hud_data);
         }
 
         self.schedule_adaptive_repaint(ctx, &snap);

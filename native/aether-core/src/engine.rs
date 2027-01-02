@@ -1,11 +1,18 @@
+use crate::backup::{BackupGroup, BackupRoute};
+use crate::diagnostics;
 use crate::elevation;
-use crate::sidecar::{detect_legacy_data_notice, shared_core_data_dir, SidecarManager};
+use crate::sidecar::{
+    detect_legacy_data_notice, shared_app_data_dir, shared_core_data_dir, SidecarManager,
+};
 use crate::sysproxy::{emergency_disable_sync, install_panic_cleanup_hook, SysProxyManager};
 use crate::updater;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use core_client::{
     EventStreamClient, LogLine, LogStreamClient, Profile as CoreProfile, Status as CoreStatus,
     CoreClient,
@@ -14,6 +21,11 @@ use tokio::sync::watch;
 
 const DEFAULT_INBOUND_PORT: u16 = 2080;
 const MAX_LOG_LINES: usize = 150;
+const CORE_PREFS_FILE: &str = "core-prefs.json";
+const FAILOVER_CHECK_INTERVAL: Duration = Duration::from_secs(15);
+const FAILOVER_FAILURE_THRESHOLD: u32 = 2;
+const APP_TRAFFIC_POLL_INTERVAL: Duration = Duration::from_secs(20);
+const MAX_APP_TRAFFIC_ITEMS: usize = 30;
 
 const RU_DIRECT_RULES: &[&str] = &[
     "suffix:ru",
@@ -70,6 +82,29 @@ pub struct SimpleConnection {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct AppTrafficStat {
+    pub label: String,
+    pub session_bytes: u64,
+    pub day_bytes: u64,
+    pub week_bytes: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct CorePrefs {
+    auto_failover: bool,
+}
+
+#[derive(Default)]
+struct AppTrafficState {
+    labels: HashMap<String, String>,
+    session_totals: HashMap<String, u64>,
+    prev_active: HashMap<String, u64>,
+    day_totals: HashMap<String, u64>,
+    week_totals: HashMap<String, u64>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct EngineSnapshot {
     pub core_state: String,
     pub core_error: Option<String>,
@@ -88,6 +123,7 @@ pub struct EngineSnapshot {
     pub groups: Vec<SimpleGroup>,
     pub routes: Vec<SimpleRoute>,
     pub connections: Vec<SimpleConnection>,
+    pub app_traffic: Vec<AppTrafficStat>,
     pub logs: Vec<String>,
     pub notice: Option<String>,
     pub testing_latency: bool,
@@ -98,8 +134,13 @@ pub struct EngineSnapshot {
     pub update_message: Option<String>,
     pub kill_switch: bool,
     pub auto_connect: bool,
+    pub auto_failover: bool,
     pub warp_registered: bool,
     pub warp_enabled: bool,
+    pub diag_running: bool,
+    pub diag_summary: Option<String>,
+    pub diag_dns_leak: bool,
+    pub diag_ipv6_leak: bool,
 }
 
 struct EngineInner {
@@ -112,6 +153,8 @@ struct EngineInner {
     connected_since: Mutex<Option<Instant>>,
     inbound_port: Mutex<u16>,
     auto_sysproxy_on_connect: AtomicBool,
+    auto_failover: AtomicBool,
+    app_traffic_state: Mutex<AppTrafficState>,
     stream_cancel: Mutex<Option<watch::Sender<bool>>>,
     started: AtomicBool,
 }
@@ -149,11 +192,13 @@ impl AetherEngine {
             .expect("failed to build Aether Tokio runtime");
 
         let sysproxy = SysProxyManager::new();
+        let prefs = load_core_prefs();
         let initial = EngineSnapshot {
             core_state: "stopped".to_string(),
             connection_state: "disconnected".to_string(),
             sysproxy_enabled: sysproxy.is_enabled(),
             is_elevated: elevation::is_elevated(),
+            auto_failover: prefs.auto_failover,
             ..EngineSnapshot::default()
         };
 
@@ -168,6 +213,8 @@ impl AetherEngine {
                 connected_since: Mutex::new(None),
                 inbound_port: Mutex::new(DEFAULT_INBOUND_PORT),
                 auto_sysproxy_on_connect: AtomicBool::new(true),
+                auto_failover: AtomicBool::new(prefs.auto_failover),
+                app_traffic_state: Mutex::new(AppTrafficState::default()),
                 stream_cancel: Mutex::new(None),
                 started: AtomicBool::new(false),
             }),
@@ -596,6 +643,317 @@ impl AetherEngine {
         });
     }
 
+    pub fn toggle_auto_failover(&self) {
+        let target = !self.inner.auto_failover.load(Ordering::SeqCst);
+        self.inner.auto_failover.store(target, Ordering::SeqCst);
+        let save_err = save_core_prefs(&CorePrefs {
+            auto_failover: target,
+        })
+        .err();
+        self.update_snapshot(|s| {
+            s.auto_failover = target;
+            s.notice = Some(match save_err {
+                Some(err) => format!(
+                    "Auto-failover {} (prefs save warning: {err})",
+                    if target { "enabled" } else { "disabled" }
+                ),
+                None => {
+                    if target {
+                        "Auto-failover enabled".to_string()
+                    } else {
+                        "Auto-failover disabled".to_string()
+                    }
+                }
+            });
+        });
+    }
+
+    pub fn run_ip_diagnostics(&self) {
+        let already_running = self
+            .inner
+            .snapshot
+            .lock()
+            .map(|s| s.diag_running)
+            .unwrap_or(false);
+        if already_running {
+            return;
+        }
+        let inner = Arc::clone(&self.inner);
+        update_snapshot(&inner, |s| {
+            s.diag_running = true;
+            s.diag_summary = Some("Running IP & leak diagnostics...".to_string());
+        });
+        self.inner.runtime.spawn(async move {
+            let (is_connected, tun_enabled) = inner
+                .snapshot
+                .lock()
+                .map(|s| (s.connection_state == "connected", s.tun_enabled))
+                .unwrap_or((false, false));
+            let port = get_inbound_port(&inner);
+            let result = diagnostics::run_ip_diagnostics(port, is_connected, tun_enabled).await;
+            update_snapshot(&inner, |s| {
+                s.diag_running = false;
+                s.diag_dns_leak = result.dns_leak_warning;
+                s.diag_ipv6_leak = result.ipv6_leak_warning;
+                s.diag_summary = Some(result.summary.clone());
+                s.notice = Some(result.summary);
+            });
+        });
+    }
+
+    pub fn run_speedtest(&self) {
+        let already_running = self
+            .inner
+            .snapshot
+            .lock()
+            .map(|s| s.diag_running)
+            .unwrap_or(false);
+        if already_running {
+            return;
+        }
+        let inner = Arc::clone(&self.inner);
+        update_snapshot(&inner, |s| {
+            s.diag_running = true;
+            s.diag_summary = Some("Running 5 MB speedtest...".to_string());
+        });
+        self.inner.runtime.spawn(async move {
+            let is_connected = inner
+                .snapshot
+                .lock()
+                .map(|s| s.connection_state == "connected")
+                .unwrap_or(false);
+            if !is_connected {
+                let msg = "Connect to a server before running a speedtest.".to_string();
+                update_snapshot(&inner, |s| {
+                    s.diag_running = false;
+                    s.diag_summary = Some(msg.clone());
+                    s.notice = Some(msg);
+                });
+                return;
+            }
+            let port = get_inbound_port(&inner);
+            match diagnostics::run_speedtest(port).await {
+                Ok(mbps) => {
+                    let msg = format!("Speedtest: {mbps:.1} Mbps");
+                    update_snapshot(&inner, |s| {
+                        s.diag_running = false;
+                        s.diag_summary = Some(msg.clone());
+                        s.notice = Some(msg);
+                    });
+                }
+                Err(err) => {
+                    let msg = format!("Speedtest failed: {err}");
+                    update_snapshot(&inner, |s| {
+                        s.diag_running = false;
+                        s.diag_summary = Some(msg.clone());
+                        s.notice = Some(msg);
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn apply_smart_action(&self, action: &str, reason: &str) {
+        let normalized = action.trim().to_ascii_lowercase();
+        let notice = format_smart_notice(&normalized, reason);
+        let snap = self.snapshot();
+
+        match normalized.as_str() {
+            "disconnect" => {
+                if snap.connection_state == "disconnected"
+                    || snap.connection_state == "disconnecting"
+                {
+                    return;
+                }
+                let inner = Arc::clone(&self.inner);
+                self.inner.runtime.spawn(async move {
+                    disconnect_async(&inner).await;
+                    set_notice(&inner, notice);
+                });
+            }
+            "connect" => {
+                if snap.connection_state == "connected" || snap.connection_state == "connecting" {
+                    return;
+                }
+                let target_id = snap
+                    .active_profile_id
+                    .or_else(|| snap.profiles.first().map(|p| p.id));
+                let Some(id) = target_id else {
+                    return;
+                };
+                let inner = Arc::clone(&self.inner);
+                self.inner.runtime.spawn(async move {
+                    connect_profile_async(&inner, id).await;
+                    set_notice(&inner, notice);
+                });
+            }
+            "tun" => {
+                if snap.tun_enabled {
+                    return;
+                }
+                let inner = Arc::clone(&self.inner);
+                self.inner.runtime.spawn(async move {
+                    set_tun_async(&inner, true, Some(notice)).await;
+                });
+            }
+            "sysproxy" => {
+                if snap.sysproxy_enabled && !snap.tun_enabled {
+                    return;
+                }
+                let inner = Arc::clone(&self.inner);
+                self.inner.runtime.spawn(async move {
+                    set_sysproxy_async(&inner, true, Some(notice)).await;
+                });
+            }
+            "auto_best" => {
+                if snap.testing_latency {
+                    return;
+                }
+                let inner = Arc::clone(&self.inner);
+                self.inner.runtime.spawn(async move {
+                    auto_best_async(&inner, Some(notice)).await;
+                });
+            }
+            _ => {}
+        }
+    }
+
+    pub fn apply_backup_routes_and_groups(
+        &self,
+        routes: Vec<BackupRoute>,
+        groups: Vec<BackupGroup>,
+    ) {
+        let inner = Arc::clone(&self.inner);
+        self.inner.runtime.spawn(async move {
+            let client = match inner.sidecar.client() {
+                Ok(c) => c,
+                Err(e) => {
+                    set_notice(&inner, e);
+                    return;
+                }
+            };
+
+            let mut groups_applied = 0usize;
+            let mut existing_groups: HashSet<String> = client
+                .list_groups()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|g| g.name.trim().to_ascii_lowercase())
+                .collect();
+
+            for group in groups {
+                let name = group.name.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                let key = name.to_ascii_lowercase();
+                if existing_groups.contains(&key) {
+                    continue;
+                }
+                let mut body = Map::new();
+                body.insert("name".to_string(), Value::String(name.to_string()));
+                if let Some(ref url) = group.url {
+                    let trimmed_url = url.trim();
+                    if !trimmed_url.is_empty() {
+                        body.insert("url".to_string(), Value::String(trimmed_url.to_string()));
+                        body.insert("update".to_string(), Value::Bool(true));
+                    }
+                }
+                if client.create_group(Value::Object(body)).await.is_ok() {
+                    existing_groups.insert(key);
+                    groups_applied += 1;
+                }
+            }
+
+            let mut routes_applied = 0usize;
+            let mut existing_routes: HashMap<String, i64> = client
+                .list_routes()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| (r.name.trim().to_ascii_lowercase(), r.id))
+                .collect();
+
+            for route in routes {
+                let name = route.name.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                let key = name.to_ascii_lowercase();
+                let route_id = if let Some(&id) = existing_routes.get(&key) {
+                    Some(id)
+                } else {
+                    let create_body = json!({
+                        "kind": "rules",
+                        "name": name,
+                        "default_outbound": route.default_outbound,
+                    });
+                    match client.create_route(create_body).await {
+                        Ok(val) => {
+                            let created_id = val
+                                .get("id")
+                                .and_then(Value::as_i64)
+                                .or_else(|| val.get("route").and_then(|r| r.get("id")).and_then(Value::as_i64));
+                            match created_id {
+                                Some(id) => {
+                                    existing_routes.insert(key.clone(), id);
+                                    Some(id)
+                                }
+                                None => {
+                                    let refreshed = client.list_routes().await.unwrap_or_default();
+                                    let found = refreshed
+                                        .into_iter()
+                                        .find(|r| r.name.trim().eq_ignore_ascii_case(name))
+                                        .map(|r| r.id);
+                                    if let Some(id) = found {
+                                        existing_routes.insert(key.clone(), id);
+                                    }
+                                    found
+                                }
+                            }
+                        }
+                        Err(_) => None,
+                    }
+                };
+
+                let Some(id) = route_id else {
+                    continue;
+                };
+
+                let mut simple_obj = Map::new();
+                simple_obj.insert(
+                    "direct".to_string(),
+                    Value::String(normalize_rule_lines(&route.direct)),
+                );
+                simple_obj.insert(
+                    "proxy".to_string(),
+                    Value::String(normalize_rule_lines(&route.proxy)),
+                );
+                simple_obj.insert(
+                    "block".to_string(),
+                    Value::String(normalize_rule_lines(&route.block)),
+                );
+                let mut update_body = Map::new();
+                update_body.insert("simple".to_string(), Value::Object(simple_obj));
+                update_body.insert("default_outbound".to_string(), json!(route.default_outbound));
+
+                if client.update_route(id, Value::Object(update_body)).await.is_ok() {
+                    if route.active {
+                        let _ = client.set_active_route(id, true, 30).await;
+                    }
+                    routes_applied += 1;
+                }
+            }
+
+            refresh_all_async(&inner, &client).await;
+            set_notice(
+                &inner,
+                format!("Backup applied: {routes_applied} route(s), {groups_applied} group(s)."),
+            );
+        });
+    }
+
     pub fn register_warp(&self) {
         let inner = Arc::clone(&self.inner);
         self.inner.runtime.spawn(async move {
@@ -663,104 +1021,14 @@ impl AetherEngine {
     pub fn disconnect(&self) {
         let inner = Arc::clone(&self.inner);
         self.inner.runtime.spawn(async move {
-            let _ = inner.sysproxy.disable();
-            set_connected_since(&inner, false);
-
-            update_snapshot(&inner, |s| {
-                s.connection_state = "disconnecting".to_string();
-                s.sysproxy_enabled = inner.sysproxy.is_enabled();
-            });
-
-            match inner.sidecar.client() {
-                Ok(client) => match client.disconnect(true, 30).await {
-                    Ok(status) => {
-                        apply_status(&inner, &status);
-                        update_snapshot(&inner, |s| {
-                            s.down_bps = 0;
-                            s.up_bps = 0;
-                            s.uptime_secs = 0;
-                        });
-                    }
-                    Err(err) => {
-                        update_snapshot(&inner, |s| {
-                            s.connection_state = "disconnected".to_string();
-                            s.down_bps = 0;
-                            s.up_bps = 0;
-                            s.uptime_secs = 0;
-                            s.notice = Some(format!("Disconnect warning: {err}"));
-                        });
-                    }
-                },
-                Err(_) => {
-                    update_snapshot(&inner, |s| {
-                        s.connection_state = "disconnected".to_string();
-                        s.down_bps = 0;
-                        s.up_bps = 0;
-                        s.uptime_secs = 0;
-                    });
-                }
-            }
+            disconnect_async(&inner).await;
         });
     }
 
     pub fn auto_best(&self) {
         let inner = Arc::clone(&self.inner);
         self.inner.runtime.spawn(async move {
-            let client = match inner.sidecar.client() {
-                Ok(c) => c,
-                Err(e) => {
-                    set_notice(&inner, e);
-                    return;
-                }
-            };
-
-            let profiles = match client.list_profiles(None, None, None).await {
-                Ok(p) => p,
-                Err(e) => {
-                    set_notice(&inner, format!("Failed to list profiles: {e}"));
-                    return;
-                }
-            };
-
-            let ids: Vec<i64> = profiles.iter().map(|p| p.id).collect();
-            if ids.is_empty() {
-                set_notice(&inner, "No profiles available to test.");
-                return;
-            }
-
-            update_snapshot(&inner, |s| {
-                s.testing_latency = true;
-                s.notice = Some("Testing servers for best latency...".to_string());
-            });
-
-            let results = run_latency_test_async(&client, &ids).await;
-            update_snapshot(&inner, |s| {
-                s.testing_latency = false;
-            });
-
-            match results {
-                Ok(list) => {
-                    refresh_profiles_async(&inner, &client).await;
-                    let best = list
-                        .into_iter()
-                        .filter(|p| p.latency_ms > 0)
-                        .min_by_key(|p| p.latency_ms);
-
-                    if let Some(best_profile) = best {
-                        let best_name = format_display_name(&best_profile);
-                        set_notice(
-                            &inner,
-                            format!("Best server: {best_name} ({} ms)", best_profile.latency_ms),
-                        );
-                        connect_profile_async(&inner, best_profile.id).await;
-                    } else {
-                        set_notice(&inner, "No reachable servers responded to latency test.");
-                    }
-                }
-                Err(err) => {
-                    set_notice(&inner, format!("Latency test failed: {err}"));
-                }
-            }
+            auto_best_async(&inner, None).await;
         });
     }
 
@@ -817,95 +1085,21 @@ impl AetherEngine {
         let inner = Arc::clone(&self.inner);
         self.inner.runtime.spawn(async move {
             let enable = !inner.sysproxy.is_enabled();
-            inner
-                .auto_sysproxy_on_connect
-                .store(enable, Ordering::SeqCst);
-
-            if enable {
-                let mut port = get_inbound_port(&inner);
-                if let Ok(client) = inner.sidecar.client() {
-                    if let Ok(status) = client.get_status().await {
-                        if status.tun {
-                            let _ = client.set_modes(Some(false), None, true, 30).await;
-                        }
-                        if let Some(ib) = status.inbound {
-                            if ib.port > 0 {
-                                port = ib.port;
-                                set_inbound_port(&inner, port);
-                            }
-                        }
-                    }
-                }
-                if let Err(err) = inner.sysproxy.enable(port) {
-                    set_notice(&inner, format!("Failed to enable system proxy: {err}"));
-                    return;
-                }
-            } else if let Err(err) = inner.sysproxy.disable() {
-                set_notice(&inner, format!("Failed to disable system proxy: {err}"));
-                return;
-            }
-
-            let actual = inner.sysproxy.is_enabled();
-            update_snapshot(&inner, |s| {
-                s.sysproxy_enabled = actual;
-                s.notice = Some(if actual {
-                    "System proxy enabled".to_string()
-                } else {
-                    "System proxy disabled".to_string()
-                });
-            });
+            set_sysproxy_async(&inner, enable, None).await;
         });
     }
 
     pub fn toggle_tun(&self) {
         let inner = Arc::clone(&self.inner);
         self.inner.runtime.spawn(async move {
-            let client = match inner.sidecar.client() {
-                Ok(c) => c,
+            let current_tun = match inner.sidecar.client() {
+                Ok(c) => c.get_status().await.map(|s| s.tun).unwrap_or(false),
                 Err(e) => {
                     set_notice(&inner, e);
                     return;
                 }
             };
-
-            let current_tun = client.get_status().await.map(|s| s.tun).unwrap_or(false);
-            let target_tun = !current_tun;
-
-            match client.set_modes(Some(target_tun), None, true, 30).await {
-                Ok(status) => {
-                    if status.tun {
-                        let _ = inner.sysproxy.disable();
-                        inner
-                            .auto_sysproxy_on_connect
-                            .store(false, Ordering::SeqCst);
-                    } else {
-                        inner
-                            .auto_sysproxy_on_connect
-                            .store(true, Ordering::SeqCst);
-                        if status.state == "running" {
-                            let port = status
-                                .inbound
-                                .as_ref()
-                                .filter(|ib| ib.port > 0)
-                                .map(|ib| ib.port)
-                                .unwrap_or_else(|| get_inbound_port(&inner));
-                            let _ = inner.sysproxy.enable(port);
-                        }
-                    }
-                    apply_status(&inner, &status);
-                    set_notice(
-                        &inner,
-                        if status.tun {
-                            "TUN mode enabled"
-                        } else {
-                            "TUN mode disabled"
-                        },
-                    );
-                }
-                Err(err) => {
-                    set_notice(&inner, format!("Failed to toggle TUN: {err}"));
-                }
-            }
+            set_tun_async(&inner, !current_tun, None).await;
         });
     }
 
@@ -1333,11 +1527,12 @@ fn start_streams(inner: Arc<EngineInner>) {
         });
     }
 
-    // 3. Live stats & uptime poller
+    // 3. Live stats, per-app traffic & uptime poller
     {
         let inner_stats = Arc::clone(&inner);
-        let mut rx = cancel_rx;
+        let mut rx = cancel_rx.clone();
         inner.runtime.spawn(async move {
+            let mut last_history_poll: Option<Instant> = None;
             loop {
                 if *rx.borrow() {
                     break;
@@ -1367,10 +1562,13 @@ fn start_streams(inner: Arc<EngineInner>) {
                     });
                 }
 
+                let mut app_traffic_dirty = false;
                 if is_connected {
                     if let Ok(conns) = stats_client.list_connections().await {
                         let mut grouped: std::collections::BTreeMap<String, SimpleConnection> =
                             std::collections::BTreeMap::new();
+                        let mut active_bytes: HashMap<String, u64> = HashMap::new();
+                        let mut active_labels: HashMap<String, String> = HashMap::new();
                         for c in conns.connections {
                             let is_proc = !c.process.trim().is_empty();
                             let raw = if is_proc {
@@ -1384,10 +1582,7 @@ fn start_streams(inner: Arc<EngineInner>) {
                                     .unwrap_or(&c.destination)
                                     .to_string()
                             };
-                            let cleaned = raw
-                                .trim_end_matches(".exe")
-                                .trim_end_matches(".EXE")
-                                .to_string();
+                            let cleaned = clean_app_label(&raw);
                             if cleaned.is_empty() {
                                 continue;
                             }
@@ -1397,15 +1592,25 @@ fn start_streams(inner: Arc<EngineInner>) {
                                 format!("domain:{raw}")
                             };
                             let key = cleaned.to_ascii_lowercase();
+                            let conn_bytes = c.upload.saturating_add(c.download);
+                            *active_bytes.entry(key.clone()).or_insert(0) = active_bytes
+                                .get(&key)
+                                .copied()
+                                .unwrap_or(0)
+                                .saturating_add(conn_bytes);
+                            active_labels
+                                .entry(key.clone())
+                                .or_insert_with(|| cleaned.clone());
+                            // Keep the real outbound tag returned by the core untouched.
                             let out_tag = if !c.outbound_tag.trim().is_empty() {
-                                c.outbound_tag
+                                c.outbound_tag.trim().to_string()
                             } else {
-                                c.outbound
+                                c.outbound.trim().to_string()
                             };
                             let entry = grouped.entry(key).or_insert_with(|| SimpleConnection {
                                 label: cleaned,
                                 rule_token,
-                                outbound: out_tag.clone(),
+                                outbound: out_tag,
                                 bytes: 0,
                                 down_bytes: 0,
                                 up_bytes: 0,
@@ -1413,8 +1618,20 @@ fn start_streams(inner: Arc<EngineInner>) {
                             });
                             entry.down_bytes = entry.down_bytes.saturating_add(c.download);
                             entry.up_bytes = entry.up_bytes.saturating_add(c.upload);
-                            entry.bytes = entry.bytes.saturating_add(c.upload).saturating_add(c.download);
+                            entry.bytes = entry.bytes.saturating_add(conn_bytes);
                             entry.count += 1;
+                        }
+                        if let Ok(mut guard) = inner_stats.app_traffic_state.lock() {
+                            let state = &mut *guard;
+                            for (k, label) in active_labels {
+                                state.labels.entry(k).or_insert(label);
+                            }
+                            accumulate_session_deltas(
+                                &mut state.session_totals,
+                                &mut state.prev_active,
+                                &active_bytes,
+                            );
+                            app_traffic_dirty = true;
                         }
                         let mut list: Vec<SimpleConnection> = grouped.into_values().collect();
                         list.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| b.count.cmp(&a.count)));
@@ -1424,10 +1641,82 @@ fn start_streams(inner: Arc<EngineInner>) {
                         });
                     }
                 } else {
+                    if let Ok(mut state) = inner_stats.app_traffic_state.lock() {
+                        if !state.prev_active.is_empty() {
+                            state.prev_active.clear();
+                        }
+                    }
                     update_snapshot(&inner_stats, |s| {
                         if !s.connections.is_empty() {
                             s.connections.clear();
                         }
+                    });
+                }
+
+                let should_poll_history = last_history_poll
+                    .map(|t| t.elapsed() >= APP_TRAFFIC_POLL_INTERVAL)
+                    .unwrap_or(true);
+                if should_poll_history {
+                    last_history_poll = Some(Instant::now());
+                    let now = unix_now_i64();
+                    let day_res = stats_client
+                        .get_traffic_stats("app", Some(now - 86_400), Some(now))
+                        .await;
+                    let week_res = stats_client
+                        .get_traffic_stats("app", Some(now - 7 * 86_400), Some(now))
+                        .await;
+                    if let Ok(mut state) = inner_stats.app_traffic_state.lock() {
+                        if let Ok(day_report) = day_res {
+                            let mut day_map = HashMap::new();
+                            for item in day_report.items {
+                                let label = clean_app_label(&item.name);
+                                if label.is_empty() {
+                                    continue;
+                                }
+                                let key = label.to_ascii_lowercase();
+                                state.labels.entry(key.clone()).or_insert(label);
+                                let total = item.up.saturating_add(item.down);
+                                let entry = day_map.entry(key).or_insert(0u64);
+                                *entry = entry.saturating_add(total);
+                            }
+                            state.day_totals = day_map;
+                            app_traffic_dirty = true;
+                        }
+                        if let Ok(week_report) = week_res {
+                            let mut week_map = HashMap::new();
+                            for item in week_report.items {
+                                let label = clean_app_label(&item.name);
+                                if label.is_empty() {
+                                    continue;
+                                }
+                                let key = label.to_ascii_lowercase();
+                                state.labels.entry(key.clone()).or_insert(label);
+                                let total = item.up.saturating_add(item.down);
+                                let entry = week_map.entry(key).or_insert(0u64);
+                                *entry = entry.saturating_add(total);
+                            }
+                            state.week_totals = week_map;
+                            app_traffic_dirty = true;
+                        }
+                    }
+                }
+
+                if app_traffic_dirty {
+                    let merged = inner_stats
+                        .app_traffic_state
+                        .lock()
+                        .ok()
+                        .map(|state| {
+                            merge_app_traffic(
+                                &state.labels,
+                                &state.session_totals,
+                                &state.day_totals,
+                                &state.week_totals,
+                            )
+                        })
+                        .unwrap_or_default();
+                    update_snapshot(&inner_stats, |s| {
+                        s.app_traffic = merged;
                     });
                 }
 
@@ -1445,6 +1734,285 @@ fn start_streams(inner: Arc<EngineInner>) {
                 }
             }
         });
+    }
+
+    // 4. Auto-failover health monitor
+    {
+        let inner_fo = Arc::clone(&inner);
+        let mut rx = cancel_rx;
+        inner.runtime.spawn(async move {
+            let mut consecutive_failures: u32 = 0;
+            loop {
+                tokio::select! {
+                    _ = rx.changed() => {
+                        if *rx.borrow() { break; }
+                    }
+                    _ = tokio::time::sleep(FAILOVER_CHECK_INTERVAL) => {}
+                }
+                if *rx.borrow() {
+                    break;
+                }
+
+                let enabled = inner_fo.auto_failover.load(Ordering::SeqCst);
+                let connected = inner_fo
+                    .snapshot
+                    .lock()
+                    .map(|s| s.connection_state == "connected")
+                    .unwrap_or(false);
+                if !enabled || !connected {
+                    consecutive_failures = 0;
+                    continue;
+                }
+
+                let port = get_inbound_port(&inner_fo);
+                let ok = diagnostics::probe_proxy_reachability(port).await;
+                if ok {
+                    consecutive_failures = 0;
+                    continue;
+                }
+
+                consecutive_failures = consecutive_failures.saturating_add(1);
+                if consecutive_failures < FAILOVER_FAILURE_THRESHOLD {
+                    continue;
+                }
+                consecutive_failures = 0;
+
+                let still_active = inner_fo.auto_failover.load(Ordering::SeqCst)
+                    && inner_fo
+                        .snapshot
+                        .lock()
+                        .map(|s| s.connection_state == "connected")
+                        .unwrap_or(false);
+                if still_active {
+                    perform_auto_failover(&inner_fo).await;
+                }
+            }
+        });
+    }
+}
+
+async fn disconnect_async(inner: &EngineInner) {
+    let _ = inner.sysproxy.disable();
+    set_connected_since(inner, false);
+
+    update_snapshot(inner, |s| {
+        s.connection_state = "disconnecting".to_string();
+        s.sysproxy_enabled = inner.sysproxy.is_enabled();
+    });
+
+    match inner.sidecar.client() {
+        Ok(client) => match client.disconnect(true, 30).await {
+            Ok(status) => {
+                apply_status(inner, &status);
+                update_snapshot(inner, |s| {
+                    s.down_bps = 0;
+                    s.up_bps = 0;
+                    s.uptime_secs = 0;
+                });
+            }
+            Err(err) => {
+                update_snapshot(inner, |s| {
+                    s.connection_state = "disconnected".to_string();
+                    s.down_bps = 0;
+                    s.up_bps = 0;
+                    s.uptime_secs = 0;
+                    s.notice = Some(format!("Disconnect warning: {err}"));
+                });
+            }
+        },
+        Err(_) => {
+            update_snapshot(inner, |s| {
+                s.connection_state = "disconnected".to_string();
+                s.down_bps = 0;
+                s.up_bps = 0;
+                s.uptime_secs = 0;
+            });
+        }
+    }
+}
+
+async fn auto_best_async(inner: &EngineInner, notice_override: Option<String>) {
+    let client = match inner.sidecar.client() {
+        Ok(c) => c,
+        Err(e) => {
+            set_notice(inner, e);
+            return;
+        }
+    };
+
+    let profiles = match client.list_profiles(None, None, None).await {
+        Ok(p) => p,
+        Err(e) => {
+            set_notice(inner, format!("Failed to list profiles: {e}"));
+            return;
+        }
+    };
+
+    let ids: Vec<i64> = profiles.iter().map(|p| p.id).collect();
+    if ids.is_empty() {
+        set_notice(inner, "No profiles available to test.");
+        return;
+    }
+
+    update_snapshot(inner, |s| {
+        s.testing_latency = true;
+        if notice_override.is_none() {
+            s.notice = Some("Testing servers for best latency...".to_string());
+        }
+    });
+
+    let results = run_latency_test_async(&client, &ids).await;
+    update_snapshot(inner, |s| {
+        s.testing_latency = false;
+    });
+
+    match results {
+        Ok(list) => {
+            refresh_profiles_async(inner, &client).await;
+            let best = list
+                .into_iter()
+                .filter(|p| p.latency_ms > 0)
+                .min_by_key(|p| p.latency_ms);
+
+            if let Some(best_profile) = best {
+                let best_name = format_display_name(&best_profile);
+                connect_profile_async(inner, best_profile.id).await;
+                let msg = notice_override
+                    .unwrap_or_else(|| format!("Best server: {best_name} ({} ms)", best_profile.latency_ms));
+                set_notice(inner, msg);
+            } else {
+                set_notice(inner, "No reachable servers responded to latency test.");
+            }
+        }
+        Err(err) => {
+            set_notice(inner, format!("Latency test failed: {err}"));
+        }
+    }
+}
+
+async fn set_sysproxy_async(inner: &EngineInner, enable: bool, notice_override: Option<String>) {
+    inner
+        .auto_sysproxy_on_connect
+        .store(enable, Ordering::SeqCst);
+
+    if enable {
+        let mut port = get_inbound_port(inner);
+        if let Ok(client) = inner.sidecar.client() {
+            if let Ok(status) = client.get_status().await {
+                if status.tun {
+                    let _ = client.set_modes(Some(false), None, true, 30).await;
+                }
+                if let Some(ib) = status.inbound {
+                    if ib.port > 0 {
+                        port = ib.port;
+                        set_inbound_port(inner, port);
+                    }
+                }
+            }
+        }
+        if let Err(err) = inner.sysproxy.enable(port) {
+            set_notice(inner, format!("Failed to enable system proxy: {err}"));
+            return;
+        }
+    } else if let Err(err) = inner.sysproxy.disable() {
+        set_notice(inner, format!("Failed to disable system proxy: {err}"));
+        return;
+    }
+
+    let actual = inner.sysproxy.is_enabled();
+    update_snapshot(inner, |s| {
+        s.sysproxy_enabled = actual;
+        s.notice = Some(notice_override.unwrap_or_else(|| {
+            if actual {
+                "System proxy enabled".to_string()
+            } else {
+                "System proxy disabled".to_string()
+            }
+        }));
+    });
+}
+
+async fn set_tun_async(inner: &EngineInner, target_tun: bool, notice_override: Option<String>) {
+    let client = match inner.sidecar.client() {
+        Ok(c) => c,
+        Err(e) => {
+            set_notice(inner, e);
+            return;
+        }
+    };
+
+    match client.set_modes(Some(target_tun), None, true, 30).await {
+        Ok(status) => {
+            if status.tun {
+                let _ = inner.sysproxy.disable();
+                inner
+                    .auto_sysproxy_on_connect
+                    .store(false, Ordering::SeqCst);
+            } else {
+                inner
+                    .auto_sysproxy_on_connect
+                    .store(true, Ordering::SeqCst);
+                if status.state == "running" {
+                    let port = status
+                        .inbound
+                        .as_ref()
+                        .filter(|ib| ib.port > 0)
+                        .map(|ib| ib.port)
+                        .unwrap_or_else(|| get_inbound_port(inner));
+                    let _ = inner.sysproxy.enable(port);
+                }
+            }
+            apply_status(inner, &status);
+            set_notice(
+                inner,
+                notice_override.unwrap_or_else(|| {
+                    if status.tun {
+                        "TUN mode enabled".to_string()
+                    } else {
+                        "TUN mode disabled".to_string()
+                    }
+                }),
+            );
+        }
+        Err(err) => {
+            set_notice(inner, format!("Failed to toggle TUN: {err}"));
+        }
+    }
+}
+
+async fn perform_auto_failover(inner: &EngineInner) {
+    let client = match inner.sidecar.client() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+
+    let dead_id = inner.snapshot.lock().ok().and_then(|s| s.active_profile_id);
+    let profiles = match client.list_profiles(None, None, None).await {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    let ids: Vec<i64> = profiles.iter().map(|p| p.id).collect();
+    if ids.is_empty() {
+        return;
+    }
+
+    update_snapshot(inner, |s| {
+        s.testing_latency = true;
+    });
+    let res = run_latency_test_async(&client, &ids).await;
+    update_snapshot(inner, |s| {
+        s.testing_latency = false;
+    });
+
+    if let Ok(list) = res {
+        refresh_profiles_async(inner, &client).await;
+        if let Some(best) = pick_failover_profile(&list, dead_id) {
+            let name = format_display_name(best);
+            let ms = best.latency_ms;
+            let best_id = best.id;
+            connect_profile_async(inner, best_id).await;
+            set_notice(inner, format!("Failover: switched to {name} ({ms} ms)"));
+        }
     }
 }
 
@@ -1929,4 +2497,222 @@ fn merge_route_tokens(existing: &str, additions: &[&str]) -> String {
     }
 
     lines.join("\n")
+}
+
+fn core_prefs_path() -> Result<PathBuf, String> {
+    Ok(shared_app_data_dir()?.join(CORE_PREFS_FILE))
+}
+
+fn load_core_prefs() -> CorePrefs {
+    let Ok(path) = core_prefs_path() else {
+        return CorePrefs::default();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return CorePrefs::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_core_prefs(prefs: &CorePrefs) -> Result<(), String> {
+    let path = core_prefs_path()?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
+    std::fs::write(&path, json).map_err(|e| e.to_string())
+}
+
+fn unix_now_i64() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn clean_app_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .trim_end_matches(".exe")
+        .trim_end_matches(".EXE")
+        .to_string()
+}
+
+fn accumulate_session_deltas(
+    session_totals: &mut HashMap<String, u64>,
+    prev_active: &mut HashMap<String, u64>,
+    current_active: &HashMap<String, u64>,
+) {
+    for (key, &current_bytes) in current_active {
+        let prev_bytes = prev_active.get(key).copied().unwrap_or(0);
+        if current_bytes > prev_bytes {
+            let delta = current_bytes - prev_bytes;
+            *session_totals.entry(key.clone()).or_insert(0) = session_totals
+                .get(key)
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(delta);
+        }
+    }
+    prev_active.clear();
+    prev_active.extend(current_active.iter().map(|(k, &v)| (k.clone(), v)));
+}
+
+fn merge_app_traffic(
+    labels: &HashMap<String, String>,
+    session_totals: &HashMap<String, u64>,
+    day_totals: &HashMap<String, u64>,
+    week_totals: &HashMap<String, u64>,
+) -> Vec<AppTrafficStat> {
+    let mut keys: HashSet<&String> = HashSet::new();
+    keys.extend(session_totals.keys());
+    keys.extend(day_totals.keys());
+    keys.extend(week_totals.keys());
+
+    let mut out: Vec<AppTrafficStat> = keys
+        .into_iter()
+        .map(|key| {
+            let session_bytes = session_totals.get(key).copied().unwrap_or(0);
+            let day_bytes = day_totals.get(key).copied().unwrap_or(0).max(session_bytes);
+            let week_bytes = week_totals.get(key).copied().unwrap_or(0).max(day_bytes);
+            let label = labels.get(key).cloned().unwrap_or_else(|| key.clone());
+            AppTrafficStat {
+                label,
+                session_bytes,
+                day_bytes,
+                week_bytes,
+            }
+        })
+        .collect();
+
+    out.sort_by(|a, b| {
+        b.week_bytes
+            .cmp(&a.week_bytes)
+            .then_with(|| b.session_bytes.cmp(&a.session_bytes))
+            .then_with(|| a.label.cmp(&b.label))
+    });
+    out.truncate(MAX_APP_TRAFFIC_ITEMS);
+    out
+}
+
+fn pick_failover_profile(profiles: &[CoreProfile], dead_id: Option<i64>) -> Option<&CoreProfile> {
+    let best_other = profiles
+        .iter()
+        .filter(|p| p.latency_ms > 0 && Some(p.id) != dead_id)
+        .min_by_key(|p| p.latency_ms);
+    if best_other.is_some() {
+        return best_other;
+    }
+    profiles
+        .iter()
+        .filter(|p| p.latency_ms > 0)
+        .min_by_key(|p| p.latency_ms)
+}
+
+fn format_smart_notice(action: &str, reason: &str) -> String {
+    let r = reason.trim();
+    if r.is_empty() {
+        format!("Smart profile: {action}")
+    } else {
+        format!("Smart profile: {r} -> {action}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accumulates_session_deltas_without_double_counting() {
+        let mut session = HashMap::new();
+        let mut prev = HashMap::new();
+
+        // Tick 1: chrome has 100 bytes active
+        let tick1 = HashMap::from([("chrome".to_string(), 100)]);
+        accumulate_session_deltas(&mut session, &mut prev, &tick1);
+        assert_eq!(session.get("chrome"), Some(&100));
+
+        // Tick 2: same 100 bytes active -> no double count
+        accumulate_session_deltas(&mut session, &mut prev, &tick1);
+        assert_eq!(session.get("chrome"), Some(&100));
+
+        // Tick 3: grew to 160 -> adds +60
+        let tick3 = HashMap::from([("chrome".to_string(), 160)]);
+        accumulate_session_deltas(&mut session, &mut prev, &tick3);
+        assert_eq!(session.get("chrome"), Some(&160));
+
+        // Tick 4: socket closed -> stays at 160
+        let tick4 = HashMap::new();
+        accumulate_session_deltas(&mut session, &mut prev, &tick4);
+        assert_eq!(session.get("chrome"), Some(&160));
+
+        // Tick 5: new socket with 40 -> adds +40
+        let tick5 = HashMap::from([("chrome".to_string(), 40)]);
+        accumulate_session_deltas(&mut session, &mut prev, &tick5);
+        assert_eq!(session.get("chrome"), Some(&200));
+    }
+
+    #[test]
+    fn merges_and_sorts_top_30_app_traffic() {
+        let mut labels = HashMap::new();
+        let mut session = HashMap::new();
+        let mut day = HashMap::new();
+        let mut week = HashMap::new();
+
+        for i in 0..35u64 {
+            let k = format!("app{i}");
+            labels.insert(k.clone(), format!("App{i}"));
+            session.insert(k.clone(), i);
+            day.insert(k.clone(), i * 2);
+            week.insert(k, i * 10);
+        }
+
+        let merged = merge_app_traffic(&labels, &session, &day, &week);
+        assert_eq!(merged.len(), 30);
+        assert_eq!(merged[0].label, "App34");
+        assert_eq!(merged[0].week_bytes, 340);
+        assert_eq!(merged[29].label, "App5");
+    }
+
+    #[test]
+    fn picks_best_alternate_failover_profile() {
+        let p1 = CoreProfile {
+            id: 1,
+            latency_ms: 40,
+            ..CoreProfile::default()
+        };
+        let p2 = CoreProfile {
+            id: 2,
+            latency_ms: 85,
+            ..CoreProfile::default()
+        };
+        let p3 = CoreProfile {
+            id: 3,
+            latency_ms: 0,
+            ..CoreProfile::default()
+        };
+
+        // Prefer p2 over dead p1 even though p1 had lower cached latency
+        let all_three = [p1.clone(), p2.clone(), p3.clone()];
+        let picked = pick_failover_profile(&all_three, Some(1))
+            .expect("should pick alternate");
+        assert_eq!(picked.id, 2);
+
+        // Fall back to dead p1 if it is the only one alive
+        let only_p1 = [p1, p3];
+        let fallback = pick_failover_profile(&only_p1, Some(1))
+            .expect("should fall back to only alive profile");
+        assert_eq!(fallback.id, 1);
+
+        // Return None if nothing is reachable
+        assert!(pick_failover_profile(&[CoreProfile::default()], Some(1)).is_none());
+    }
+
+    #[test]
+    fn formats_smart_action_notices_cleanly() {
+        assert_eq!(
+            format_smart_notice("disconnect", "cs2.exe"),
+            "Smart profile: cs2.exe -> disconnect"
+        );
+        assert_eq!(format_smart_notice("tun", "  "), "Smart profile: tun");
+    }
 }

@@ -198,6 +198,11 @@ pub fn get_foreground_process_name() -> Option<String> {
     }
 }
 
+/// Alias for `get_foreground_process_name`.
+pub fn foreground_process_name() -> Option<String> {
+    get_foreground_process_name()
+}
+
 /// Parses a standard `subscription-userinfo` HTTP header:
 /// `upload=...; download=...; total=...; expire=...`
 pub fn parse_subscription_userinfo(header: &str) -> Option<SubUserInfo> {

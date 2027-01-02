@@ -1,7 +1,10 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod app_icons;
 mod features_ui;
+mod file_dialog;
+mod hud_overlay;
 mod qr_screen;
 mod shader_view;
 mod share_bundle;
